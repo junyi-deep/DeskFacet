@@ -19,7 +19,8 @@ const CANONICAL_REPOSITORY: &str = "junyi-deep/DeskFacet";
 const LATEST_RELEASE: &str = "https://api.github.com/repositories/1433328729/releases/latest";
 pub const REPOSITORY: &str = match option_env!("GITHUB_REPOSITORY") {
     Some(name) => name,
-    None => CANONICAL_REPOSITORY,
+    // Local builds must also accept the current GitHub asset URLs.
+    None => "junyi-deep/simple-snip",
 };
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
 #[derive(Clone, Deserialize)]
@@ -365,6 +366,11 @@ mod tests {
         assert!(trusted_asset(
             "https://github.com/junyi-deep/DeskFacet/releases/download/v0.1.2/app.dmg"
         ));
+        if option_env!("GITHUB_REPOSITORY").is_none() {
+            assert!(trusted_asset(
+                "https://github.com/junyi-deep/simple-snip/releases/download/v0.1.2/SHA256SUMS"
+            ));
+        }
         assert!(!trusted_asset(
             "https://github.com/other/DeskFacet/releases/download/v0.1.2/app.dmg"
         ));

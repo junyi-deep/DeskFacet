@@ -20,6 +20,32 @@ pub struct InstallPlan {
 const MACOS_INSTALLER: &str = include_str!("install-macos.sh");
 
 #[cfg(target_os = "macos")]
+fn verify_macos_bundle(app: &Path) -> Result<()> {
+    // This is a release compatibility contract. Never derive the expected
+    // identity from the downloaded app or accept an unrelated signature.
+    let status = command("/usr/bin/codesign")
+        .args([
+            "--verify",
+            "--deep",
+            "--strict",
+            "-R=identifier \"dev.deskfacet.desktop\"",
+        ])
+        .arg(app)
+        .output()
+        .context("无法启动 macOS 签名校验")?
+        .status;
+    ensure!(
+        status.code() != Some(3),
+        "安装包的应用标识不匹配，已保留当前版本。请从 GitHub 发布页核对并手动安装 DeskFacet。"
+    );
+    ensure!(
+        status.success(),
+        "安装包签名或内容校验失败，已保留当前版本。请重新下载官方安装包。"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn screen_capture_identity_changed(previous: &Path, incoming: &Path) -> bool {
     let Ok(requirement) = command("/usr/bin/codesign")
         .args(["--display", "-r-"])
@@ -157,16 +183,7 @@ try {{
             ensure!(apps.len() == 1, "升级镜像必须包含一个应用包");
             let payload = root.join("DeskFacet.app");
             checked(command("ditto").arg(&apps[0]).arg(&payload))?;
-            checked(
-                command("/usr/bin/codesign")
-                    .args([
-                        "--verify",
-                        "--deep",
-                        "--strict",
-                        "-R=identifier \"dev.deskfacet.desktop\"",
-                    ])
-                    .arg(&payload),
-            )?;
+            verify_macos_bundle(&payload)?;
             let bytes = std::fs::read(payload.join("Contents/MacOS/DeskFacet"))?;
             ensure!(
                 bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
@@ -286,6 +303,41 @@ try {{
 
 #[cfg(test)]
 mod tests {
+    // CI invokes this *after* packaging. Exercise the real extraction and
+    // verification code in isolation, without launching or replacing anything.
+    #[test]
+    #[ignore = "requires the native release archive"]
+    fn stages_shipped_update_package() {
+        use super::*;
+        let archive = PathBuf::from(std::env::var_os("DESKFACET_UPDATE_PACKAGE").unwrap());
+        assert!(archive.is_absolute(), "supply an absolute package path");
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("untouched");
+        std::fs::write(&target, "installed").unwrap();
+        let plan =
+            prepare_install_at(&archive, target.clone(), temp.path().join("result")).unwrap();
+        assert!(plan.payload.exists());
+        // Pin the *already installed* v0.1.2 client's checks independently
+        // of the current installer. Changing both ends together breaks upgrades.
+        #[cfg(target_os = "macos")]
+        {
+            checked(
+                command("/usr/bin/codesign")
+                    .args([
+                        "--verify",
+                        "--deep",
+                        "--strict",
+                        "-R=identifier \"dev.deskfacet.desktop\"",
+                    ])
+                    .arg(&plan.payload),
+            )
+            .unwrap();
+            assert!(plan.payload.join("Contents/MacOS/DeskFacet").is_file());
+        }
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "installed");
+        assert!(!plan.result.exists());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_upgrade_checks_the_previous_signing_requirement() {
@@ -319,6 +371,18 @@ mod tests {
         };
         let previous = sign(1);
         let incoming = sign(2);
+        assert!(
+            verify_macos_bundle(&incoming)
+                .unwrap_err()
+                .to_string()
+                .contains("应用标识")
+        );
+        assert!(
+            verify_macos_bundle(&temp.path().join("Missing.app"))
+                .unwrap_err()
+                .to_string()
+                .contains("签名")
+        );
         assert!(screen_capture_identity_changed(&previous, &incoming));
         assert!(!screen_capture_identity_changed(&previous, &previous));
         assert!(!screen_capture_identity_changed(

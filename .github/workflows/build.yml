@@ -91,6 +91,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./packaging/windows/package.ps1
+      - name: Stage packaged update with the native installer
+        shell: bash
+        run: |
+          shopt -s nullglob
+          packages=(dist/*macos-arm64*.dmg dist/*win-amd64*.zip)
+          test "${#packages[@]}" -eq 1
+          export DESKFACET_UPDATE_PACKAGE="$GITHUB_WORKSPACE/${packages[0]}"
+          cargo test --locked -p snip-update --target ${{ matrix.target }} --lib -- --ignored --exact install::tests::stages_shipped_update_package
       - uses: actions/upload-artifact@v4
         with:
           name: DeskFacet-${{ matrix.artifact }}

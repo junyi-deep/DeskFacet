@@ -71,7 +71,18 @@ python scripts/notices.py --target x86_64-pc-windows-msvc
 
 ## 品牌升级兼容性
 
-macOS 应用使用 `dev.deskfacet.desktop`，可执行文件为 `DeskFacet.app/Contents/MacOS/DeskFacet`。Windows ZIP 仅包含一个 `DeskFacet.exe`。从 v0.1.1 及更早版本升级时，请退出旧应用，手动下载并安装新版。macOS 可能需要重新授权录屏、辅助功能和登录项。已有的偏好设置和截图历史会继续读取。
+macOS v0.1.1 及更早的更新器只接受 `dev.simplesnip.desktop`。v0.1.2 起固定使用 `dev.deskfacet.desktop` 和 `DeskFacet.app/Contents/MacOS/DeskFacet`。旧客户端无法通过安装尚未验证的新版本来修改自身校验规则。请先退出旧版，手动安装一次，或在项目根目录运行以下命令复用旧更新器下载好的 v0.1.2 DMG。
+
+```sh
+bash packaging/macos/migrate-legacy.sh
+open /Applications/DeskFacet.app
+```
+
+可将 DMG 路径作为第一个参数。脚本只接受官方 v0.1.2 ARM64 DMG 的固定 SHA-256，验证两端签名和标识，拒绝运行中的旧应用、双份安装及重复迁移。旧应用压缩备份存放在用户临时目录，路径在完成时打印。无需 sudo，不清除隐私授权。首次启动迁移偏好设置与历史。系统可能要求为新标识重新批准录屏、辅助功能和登录项。后续应用内升级仍须通过严格的签名及标识校验。
+
+Windows v0.1.0 和 v0.1.1 会优先读取 `DeskFacet.exe`，v0.1.2 只读取此文件。更早的更新器只识别 `simple-snip.exe`。v0.1.2 已公开的 ZIP 缺少旧文件名，旧客户端需手动升级一次。后续打包会将同一二进制同时写入根目录和 `upgrade/simple-snip.exe`，并比较解压后内容。兼容副本会增加 ZIP 体积，用户只需打开根目录的程序。打包使用与生成许可证清单相同的 Python 3 环境。
+
+两个目标打包后均由 CI 在临时目录实际准备升级，验证 DMG 或 ZIP，不替换运行中的应用。可用绝对路径设置环境变量 `DESKFACET_UPDATE_PACKAGE` 后执行 `cargo test --locked -p snip-update --lib -- --ignored --exact install::tests::stages_shipped_update_package` 复查。
 
 ## CI
 

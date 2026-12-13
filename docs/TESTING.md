@@ -2,6 +2,14 @@
 
 以下历史记录中的产品名称、命令及示例路径已统一为 DeskFacet。复查旧版时，以对应标签中的应用标识和实际文件名为准。
 
+## 2026-12-13 · v0.1.1 → v0.1.2 升级兼容性
+
+本机安装的 v0.1.1 为旧标识。缓存的 v0.1.2 ARM64 DMG 与 GitHub 公布的 SHA-256 一致。只读挂载后复制应用，使用旧版的 `codesign --verify --deep --strict -R=…` 检查，旧标识返回 3 和 `test-requirement`，新标识返回 0。迁移脚本拒绝损坏的镜像、仍在运行的应用和已迁移的安装。在隔离目录测试了两个旧应用名称。本机退出旧版、备份并迁移到 `/Applications/DeskFacet.app` 后，v0.1.2 进程已运行，config.toml、editor.toml、history.toml 三个文件的 SHA-256 与迁移前相同。没有运行 tccutil，未验证新标识下的屏幕录制和辅助功能授权。
+
+macOS ARM64 通过格式检查、工作区检查、Clippy 和 171 项工作区测试。另用真实 DMG 运行了默认忽略的 `stages_shipped_update_package`，验证准备阶段成功且未覆盖模拟的旧安装。4 项依赖桌面或系统环境的测试未运行。6 项 macOS 分发模拟测试通过。
+
+已核对官方 Windows v0.1.2 ZIP 的 SHA-256 和 AMD64 GUI 文件头。该包能匹配 v0.1.0 和 v0.1.1 的首选入口，不能匹配 v0.0.35 的旧入口。在含中文与空格的路径使用官方 EXE 重打兼容 ZIP，两个选择规则均各命中一个条目，解压后 SHA-256 一致。Windows MSVC 目标的 snip-update 测试代码交叉检查及 Clippy 通过。Windows PowerShell 安装、退出、替换和重启仍待原生环境验证。已公开的 v0.1.2 资产未修改。
+
 ## 2026-12-08 · DeskFacet 品牌、文字标注和新装默认值
 
 在 GPUI 的贴图编辑器里以 50% 缩放输入「国Wii」。旧逻辑输入首字后向左滚动 4 个逻辑像素。输入框与提交后的宽度分别为 78 和 93 个逻辑像素，高度分别为 33.15 和 39 个逻辑像素。修复后该回归通过。macOS Retina 原生截图中首字完整可见，输入和提交后的蓝框位置与 291×156 物理像素尺寸一致。可用 `target/debug/DeskFacet --docs-demo text-entry` 和 `--docs-demo text-committed` 复现。
