@@ -319,7 +319,7 @@ impl GifClicks {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Click, DisplayMap, GifClicks, Instant, Mutex, Position, Rect};
     use snip_core::clicks::ClickConfig;
     #[test]
     fn gif_ignores_countdown_pause_stop_and_outside_presses() {

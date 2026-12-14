@@ -33,6 +33,8 @@ pub struct QuickClipConfig {
     pub enabled: bool,
     pub shortcut: String,
     pub auto_paste: bool,
+    pub max_entries: usize,
+    pub retention_months: u32,
 }
 impl Default for QuickClipConfig {
     fn default() -> Self {
@@ -40,6 +42,8 @@ impl Default for QuickClipConfig {
             enabled: false,
             shortcut: "Ctrl+`".into(),
             auto_paste: true,
+            max_entries: 5000,
+            retention_months: 6,
         }
     }
 }
@@ -260,6 +264,14 @@ impl Config {
         self.ocr.validate()?;
         self.ime.validate()?;
         self.clicks.validate()?;
+        ensure!(
+            (1..=100_000).contains(&self.quick_clip.max_entries),
+            "剪贴板历史数量应为 1–100000 条"
+        );
+        ensure!(
+            (1..=120).contains(&self.quick_clip.retention_months),
+            "剪贴板历史保留时间应为 1–120 个月"
+        );
         self.pin.color()?;
         ensure!(
             self.pin.border_width.is_finite() && (0.0..=8.0).contains(&self.pin.border_width),
@@ -347,6 +359,19 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clipboard_limits_migrate_and_validate() {
+        let old: QuickClipConfig = toml::from_str("enabled = true").unwrap();
+        assert_eq!((old.max_entries, old.retention_months), (5000, 6));
+        let mut config = Config::default();
+        config.quick_clip.max_entries = 0;
+        assert!(config.validate().is_err());
+        config.quick_clip.max_entries = 100_000;
+        config.quick_clip.retention_months = 121;
+        assert!(config.validate().is_err());
+        config.quick_clip.retention_months = 1;
+        assert!(config.validate().is_ok());
+    }
     #[test]
     fn login_defaults_on_and_indicator_settings_round_trip() {
         let mut config: Config = toml::from_str("version = 1\n").unwrap();

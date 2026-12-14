@@ -1,9 +1,10 @@
-//! Opt-in clipboard picker. Only explicitly starred entries survive the session.
+//! Opt-in clipboard picker. Only explicitly pinned entries survive the session.
 use crate::{
     app::{self, Runtime},
     ui,
     ui::glyph,
 };
+use chrono::Utc;
 use gpui_kit::{
     component::{
         button::*,
@@ -63,23 +64,32 @@ pub fn sync(cx: &mut App) {
         };
         cx.update(|cx| cx.global_mut::<Session>().shelf = shelf.clone());
         let mut failures = 0;
+        let mut checked = std::time::Instant::now();
         loop {
-            let edit = smol::future::or(async { rx.recv().await.ok().flatten() }, async {
+            let request = smol::future::or(async { rx.recv().await.ok() }, async {
                 smol::Timer::after(Duration::from_millis(220)).await;
                 None
             })
             .await;
             let version = native::sequence();
-            if edit.is_none() && version == seen {
+            if request.is_none() && version == seen && checked.elapsed() < Duration::from_secs(60) {
                 continue;
             }
+            checked = std::time::Instant::now();
+            let edit = request.flatten();
             let file = path.clone();
+            let config = cx.update(|cx| cx.global::<Runtime>().config.quick_clip.clone());
             let (updated, result) = smol::unblock(move || {
+                let now = Utc::now();
                 let result = if let Some(edit) = edit {
                     shelf.edit(edit, &file).map(|_| true)
+                } else if version == seen {
+                    Ok(shelf.prune(&config, now))
                 } else {
-                    native::snapshot(version)
-                        .map(|content| content.is_some_and(|item| shelf.record(item)))
+                    native::snapshot(version).map(|content| match content {
+                        Some(item) => shelf.record(item, &config, now),
+                        None => shelf.prune(&config, now),
+                    })
                 };
                 (shelf, result)
             })
@@ -147,17 +157,36 @@ pub fn fixture(image: image::RgbaImage, cx: &mut App) {
         "周五 14:00  交互方案评审",
         "今天的设计稿已更新，请检查标注工具栏与快捷剪贴板的浅色和深色主题。",
     ] {
-        shelf.record(Content::Text(item.into()));
+        shelf.record(
+            Content::Text(item.into()),
+            &Default::default(),
+            chrono::Utc::now(),
+        );
     }
-    shelf.record(Content::Image(image));
-    shelf.record(Content::Text("会议记录 · 产品体验".into()));
-    shelf.favorites.push(shelf.history[2].clone());
+    shelf.record(
+        Content::Image(image),
+        &Default::default(),
+        chrono::Utc::now(),
+    );
+    shelf.record(
+        Content::Text("会议记录 · 产品体验".into()),
+        &Default::default(),
+        chrono::Utc::now(),
+    );
+    let pinned = shelf.history().nth(2).unwrap().clone();
+    shelf.favorites.push(pinned);
     cx.set_global(Session {
         shelf,
         ..Session::default()
     });
     cx.global_mut::<Runtime>().config.quick_clip.enabled = true;
     open(cx);
+}
+
+pub fn refresh(cx: &App) {
+    if let Some(tx) = cx.try_global::<Session>().and_then(|s| s.edits.as_ref()) {
+        let _ = tx.try_send(None);
+    }
 }
 
 pub fn open(cx: &mut App) {
@@ -174,9 +203,7 @@ pub fn open(cx: &mut App) {
         return;
     }
     // A copy immediately followed by the shortcut must not wait for the next poll.
-    if let Some(tx) = &cx.global::<Session>().edits {
-        let _ = tx.try_send(None);
-    }
+    refresh(cx);
     let target = if crate::is_docs_demo() {
         None
     } else {
@@ -204,10 +231,10 @@ fn build(
                 cx,
             ))),
             window_min_size: Some(size(px(350.), px(240.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("DeskFacet · 快捷剪贴板".into()),
-                ..Default::default()
-            }),
+            titlebar: None,
+            #[cfg(target_os = "windows")]
+            kind: WindowKind::PopUp,
+            is_minimizable: false,
             ..Default::default()
         },
         cx,
@@ -228,7 +255,7 @@ struct Picker {
     selected: Option<u64>,
     rows: Vec<Arc<Entry>>,
     thumbnails: HashMap<u64, Arc<RenderImage>>,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     busy: bool,
 }
 impl Picker {
@@ -253,7 +280,7 @@ impl Picker {
             }
         })
         .detach();
-        cx.on_release(|v, cx| {
+        cx.on_release(|v: &mut Self, cx| {
             for (_, img) in v.thumbnails.drain() {
                 cx.drop_image(img, None);
             }
@@ -266,7 +293,7 @@ impl Picker {
             selected: None,
             rows: Vec::new(),
             thumbnails: HashMap::new(),
-            scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
             busy: false,
         };
         view.refresh(true, cx);
@@ -274,35 +301,29 @@ impl Picker {
     }
     fn refresh(&mut self, reset: bool, cx: &mut Context<Self>) {
         let shelf = &cx.global::<Session>().shelf;
-        let list = if self.starred {
-            &shelf.favorites
+        let list: Box<dyn Iterator<Item = &Arc<Entry>>> = if self.starred {
+            Box::new(shelf.favorites.iter())
         } else {
-            &shelf.history
+            Box::new(shelf.history())
         };
         let query = self.search.read(cx).value().trim().to_lowercase();
         let follow_latest = !self.starred && self.selected == self.rows.first().map(|row| row.id);
         self.rows = list
-            .iter()
             .filter(|entry| entry.matches(&query))
             .cloned()
             .collect();
         if reset || follow_latest || !self.rows.iter().any(|e| Some(e.id) == self.selected) {
             self.selected = self.rows.first().map(|e| e.id);
-            self.scroll.set_offset(Point::default());
+            self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         }
-        let removed: Vec<_> = self
-            .thumbnails
-            .extract_if(|id, _| shelf.get(*id).is_none())
+        let images: std::collections::HashSet<_> = self
+            .rows
+            .iter()
+            .filter(|entry| entry.thumbnail.is_some())
+            .map(|entry| entry.id)
             .collect();
-        for (_, image) in removed {
+        for (_, image) in self.thumbnails.extract_if(|id, _| !images.contains(id)) {
             cx.defer(move |cx| cx.drop_image(image, None));
-        }
-        for e in &self.rows {
-            if let Some(thumb) = &e.thumbnail {
-                self.thumbnails
-                    .entry(e.id)
-                    .or_insert_with(|| app::texture(thumb));
-            }
         }
         cx.notify();
     }
@@ -369,6 +390,122 @@ impl Picker {
     }
 }
 
+fn preview_size(
+    (width, height): (u32, u32),
+    available: gpui_kit::Size<Pixels>,
+) -> gpui_kit::Size<Pixels> {
+    let scale = (f32::from(available.width).min(420.) / width as f32)
+        .min(f32::from(available.height).min(300.) / height as f32)
+        .min(4.);
+    size(px(width as f32 * scale), px(height as f32 * scale))
+}
+
+struct Detail {
+    text: Option<SharedString>,
+    image: Option<Arc<RenderImage>>,
+    label: String,
+    bounds: gpui_kit::Size<Pixels>,
+}
+impl Detail {
+    fn open(entry: Arc<Entry>, w: &Window, cx: &mut App) -> AnyView {
+        let viewport = w.viewport_size();
+        // Leave enough space on one side of the pointer for the tooltip and its padding.
+        let y = w.mouse_position().y;
+        let available = size(
+            (viewport.width - px(36.)).clamp(px(1.), px(420.)),
+            (y.max(viewport.height - y) - px(58.)).clamp(px(1.), px(300.)),
+        );
+        let density = w.scale_factor();
+        cx.new(|cx| {
+            match &entry.content {
+                Content::Text(text) => {
+                    // Bound layout cost for clipboard payloads up to 1 MiB.
+                    let end = text.char_indices().nth(8192).map_or(text.len(), |(i, _)| i);
+                    let label = if end < text.len() {
+                        "文本 · 仅预览前 8192 个字符".into()
+                    } else {
+                        format!("文本 · {} 个字符", text.chars().count())
+                    };
+                    Self {
+                        text: Some(text[..end].to_owned().into()),
+                        image: None,
+                        label,
+                        bounds: available,
+                    }
+                }
+                Content::Image(image) => {
+                    let bounds = preview_size(image.dimensions(), available);
+                    let scale = density * f32::from(bounds.width) / image.width() as f32;
+                    let label = entry.preview.clone();
+                    cx.on_release(|v: &mut Self, cx| {
+                        if let Some(texture) = v.image.take() {
+                            cx.drop_image(texture, None);
+                        }
+                    })
+                    .detach();
+                    cx.spawn(async move |this, cx| {
+                        let texture = smol::unblock(move || {
+                            let Content::Image(image) = &entry.content else {
+                                unreachable!()
+                            };
+                            app::texture_scaled(image, scale)
+                        })
+                        .await;
+                        let _ = this.update(cx, |v, cx| {
+                            v.image = Some(texture);
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                    Self {
+                        text: None,
+                        image: None,
+                        label,
+                        bounds,
+                    }
+                }
+            }
+        })
+        .into()
+    }
+}
+impl Render for Detail {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .v_flex()
+            .gap(px(6.))
+            .p(px(10.))
+            .rounded_lg()
+            .shadow_lg()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_color(cx.theme().foreground)
+            .text_size(px(ui::BODY))
+            .line_height(px(19.))
+            .child(ui::detail(cx).child(self.label.clone()))
+            .child(if let Some(text) = &self.text {
+                div()
+                    .id("clip-text")
+                    .w(self.bounds.width)
+                    .max_h(self.bounds.height)
+                    .overflow_y_scroll()
+                    .whitespace_normal()
+                    .child(text.clone())
+                    .into_any_element()
+            } else {
+                div()
+                    .w(self.bounds.width)
+                    .h(self.bounds.height)
+                    .bg(cx.theme().muted)
+                    .when_some(self.image.clone(), |d, image| {
+                        d.child(img(image).size_full().object_fit(ObjectFit::Contain))
+                    })
+                    .into_any_element()
+            })
+    }
+}
+
 struct Drag(u64);
 impl Render for Drag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -407,7 +544,7 @@ impl Picker {
                     (index + len - 1) % len
                 };
                 self.selected = Some(self.rows[index].id);
-                self.scroll.scroll_to_item(index);
+                self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
                 cx.notify();
             }
             "enter" if !event.is_held => {
@@ -430,7 +567,8 @@ impl Picker {
         cx.stop_propagation();
         w.prevent_default();
     }
-    fn row(&self, index: usize, entry: &Entry, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn row(&mut self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let entry = &self.rows[index];
         let id = entry.id;
         let selected = self.selected == Some(id);
         let starred = cx
@@ -441,7 +579,13 @@ impl Picker {
             .any(|e| e.id == id);
         let hover = cx.theme().muted;
         let tint = cx.theme().primary;
-        let thumb = self.thumbnails.get(&id);
+        let thumb = entry.thumbnail.as_ref().map(|thumb| {
+            self.thumbnails
+                .entry(id)
+                .or_insert_with(|| app::texture(thumb))
+                .clone()
+        });
+        let preview = entry.clone();
         let mut row = div()
             .id(("clip", id))
             .h_flex()
@@ -485,33 +629,34 @@ impl Picker {
                     .min_w_0()
                     .gap_2()
                     .cursor_pointer()
-                    .child(ui::detail(cx).w(px(18.)).text_center().child(if index < 9 {
-                        (index + 1).to_string()
-                    } else {
-                        String::new()
-                    }))
+                    .hoverable_tooltip(move |w, cx| Detail::open(preview.clone(), w, cx))
                     .child(
                         div()
-                            .w(px(48.))
-                            .h(px(32.))
                             .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .map(|d| {
-                                if let Some(image) = thumb {
-                                    d.child(
-                                        img(image.clone())
-                                            .size_full()
-                                            .object_fit(ObjectFit::Contain),
-                                    )
-                                } else {
-                                    d.child(
-                                        glyph("type", 15.).text_color(cx.theme().muted_foreground),
-                                    )
-                                }
-                            }),
+                            .min_w(px(22.))
+                            .px_1()
+                            .h(px(20.))
+                            .rounded(px(5.))
+                            .text_center()
+                            .text_size(px(11.))
+                            .line_height(px(20.))
+                            .bg(if selected { tint } else { cx.theme().muted })
+                            .text_color(if selected {
+                                cx.theme().primary_foreground
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child((index + 1).to_string()),
                     )
+                    .when_some(thumb, |d, image| {
+                        d.child(
+                            img(image)
+                                .w(px(48.))
+                                .h(px(32.))
+                                .flex_shrink_0()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -540,11 +685,14 @@ impl Picker {
                     .on_click(cx.listener(move |v, _, w, cx| v.choose(id, false, w, cx))),
             )
             .child(
-                Button::new(("star", id))
+                Button::new(("pin", id))
                     .small()
                     .ghost()
                     .selected(starred)
-                    .icon(glyph("star", 14.).when(starred, |g| g.text_color(tint)))
+                    .icon(
+                        glyph(if starred { "pin-filled" } else { "pin" }, 15.)
+                            .when(starred, |g| g.text_color(tint)),
+                    )
                     .tooltip(if starred {
                         "移出常用"
                     } else {
@@ -592,7 +740,7 @@ impl Render for Picker {
         let empty = if !self.search.read(cx).value().is_empty() {
             "没有匹配的内容"
         } else if self.starred {
-            "点击历史条目旁的星标，添加常用内容"
+            "点击历史条目旁的图钉，添加常用内容"
         } else {
             "复制文字或图片后，内容会出现在这里"
         };
@@ -651,25 +799,39 @@ impl Render for Picker {
                                 .aria_label("搜索剪贴板")
                                 .cleanable(true),
                         ),
+                    )
+                    .child(
+                        Button::new("close-picker")
+                            .small()
+                            .ghost()
+                            .icon(glyph("x", 15.))
+                            .tooltip("关闭 (Esc)")
+                            .accessibility_label("关闭快捷剪贴板")
+                            .on_click(|_, w, _| w.remove_window()),
                     ),
             )
             .child(
                 div()
-                    .id("clips")
                     .flex_1()
                     .min_h_0()
                     .px_2()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    .overflow_hidden()
                     .when(self.rows.is_empty(), |d| {
                         d.child(ui::detail(cx).mt_8().text_center().child(empty))
                     })
-                    .children(
-                        self.rows
-                            .iter()
-                            .enumerate()
-                            .map(|(i, e)| self.row(i, e, cx)),
-                    ),
+                    .when(!self.rows.is_empty(), |d| {
+                        d.child(
+                            uniform_list(
+                                "clips",
+                                self.rows.len(),
+                                cx.processor(|v, range: std::ops::Range<usize>, _, cx| {
+                                    range.map(|i| v.row(i, cx)).collect::<Vec<_>>()
+                                }),
+                            )
+                            .size_full()
+                            .track_scroll(&self.scroll),
+                        )
+                    }),
             )
             .child(
                 ui::detail(cx)
@@ -691,6 +853,25 @@ impl Render for Picker {
 mod tests {
     use super::{Content, Session, Shelf, app, build};
     use gpui_kit::TestAppContext;
+    #[test]
+    fn enlarged_preview_fits_wide_tall_and_small_images() {
+        use gpui_kit::{px, size};
+        let area = size(px(800.), px(600.));
+        assert_eq!(
+            super::preview_size((4200, 2100), area),
+            size(px(420.), px(210.))
+        );
+        assert_eq!(
+            super::preview_size((1000, 3000), area),
+            size(px(100.), px(300.))
+        );
+        assert_eq!(super::preview_size((16, 16), area), size(px(64.), px(64.)));
+        let small = size(px(270.), px(80.));
+        assert_eq!(
+            super::preview_size((3000, 1500), small),
+            size(px(160.), px(80.))
+        );
+    }
     #[gpui_kit::test]
     fn picker_uses_filtered_rows_keyboard_and_stable_selection(cx: &mut TestAppContext) {
         let (window, view) = cx.update(|cx| {
@@ -698,9 +879,14 @@ mod tests {
             app::init_test_runtime(cx);
             let mut shelf = Shelf::default();
             for text in ["中文 alpha", "beta", "ALPHA"] {
-                shelf.record(Content::Text(text.into()));
+                shelf.record(
+                    Content::Text(text.into()),
+                    &Default::default(),
+                    chrono::Utc::now(),
+                );
             }
-            shelf.favorites.push(shelf.history[2].clone());
+            let pinned = shelf.history().nth(2).unwrap().clone();
+            shelf.favorites.push(pinned);
             cx.set_global(Session {
                 shelf,
                 ..Default::default()
@@ -714,9 +900,11 @@ mod tests {
         cx.simulate_keystrokes(window, "down");
         cx.update(|cx| assert_eq!(view.read(cx).selected, Some(1)));
         cx.update(|cx| {
-            cx.global_mut::<Session>()
-                .shelf
-                .record(Content::Text("next alpha".into()));
+            cx.global_mut::<Session>().shelf.record(
+                Content::Text("next alpha".into()),
+                &Default::default(),
+                chrono::Utc::now(),
+            );
         });
         cx.run_until_parked();
         cx.update(|cx| assert_eq!(view.read(cx).selected, Some(1)));

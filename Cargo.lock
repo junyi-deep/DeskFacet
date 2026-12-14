@@ -6980,6 +6980,7 @@ name = "snip-core"
 version = "0.1.5"
 dependencies = [
  "anyhow",
+ "chrono",
  "dirs 6.0.0",
  "fontdue",
  "gif 0.14.2",

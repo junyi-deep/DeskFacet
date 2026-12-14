@@ -1,6 +1,7 @@
 //! Session history and explicitly saved favorites. Never persist the session list.
-use crate::config::atomic_write;
+use crate::config::{QuickClipConfig, atomic_write};
 use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, Months, Utc};
 use image::RgbaImage;
 use std::{
     io::{Cursor, Read},
@@ -8,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-const CAPACITY: usize = 60;
+const FAVORITE_CAPACITY: usize = 60;
 const BUDGET: usize = 96 * 1024 * 1024;
 const TEXT_LIMIT: usize = 1024 * 1024;
 const HEADER: &[u8] = b"DFCLIP01";
@@ -82,7 +83,7 @@ impl Entry {
 #[derive(Default, Clone)]
 pub struct Shelf {
     next: u64,
-    pub history: Vec<Arc<Entry>>,
+    history: Vec<(Arc<Entry>, DateTime<Utc>)>,
     pub favorites: Vec<Arc<Entry>>,
 }
 #[derive(Clone, Copy)]
@@ -94,19 +95,48 @@ pub enum Edit {
     Clear,
 }
 impl Shelf {
+    pub fn history(&self) -> impl ExactSizeIterator<Item = &Arc<Entry>> {
+        self.history.iter().map(|(entry, _)| entry)
+    }
     pub fn get(&self, id: u64) -> Option<&Arc<Entry>> {
-        self.history
-            .iter()
+        self.history()
             .chain(&self.favorites)
             .find(|item| item.id == id)
     }
-    pub fn record(&mut self, content: Content) -> bool {
+    pub fn prune(&mut self, config: &QuickClipConfig, now: DateTime<Utc>) -> bool {
+        let before = self.history.len();
+        let mut remaining = BUDGET;
+        let mut slots = config.max_entries;
+        let age = Months::new(config.retention_months);
+        self.history.retain(|(entry, copied)| {
+            if slots == 0
+                || copied
+                    .checked_add_months(age)
+                    .is_some_and(|expires| expires <= now)
+            {
+                return false;
+            }
+            if let Some(n) = remaining.checked_sub(entry.content.bytes()) {
+                remaining = n;
+                slots -= 1;
+                true
+            } else {
+                false
+            }
+        });
+        before != self.history.len()
+    }
+    pub fn record(
+        &mut self,
+        content: Content,
+        config: &QuickClipConfig,
+        now: DateTime<Utc>,
+    ) -> bool {
         if !content.valid() {
             return false;
         }
         let existing = self
-            .history
-            .iter()
+            .history()
             .chain(&self.favorites)
             .find(|e| e.content == content)
             .cloned();
@@ -114,33 +144,21 @@ impl Shelf {
             self.next += 1;
             Arc::new(Entry::new(self.next, content))
         });
-        if self
+        // Re-copying refreshes the lifetime, including the item already at the top.
+        let changed = self
             .history
             .first()
-            .is_some_and(|first| first.id == item.id)
-        {
-            return false;
-        }
-        self.history.retain(|e| e.id != item.id);
-        self.history.insert(0, item);
-        let mut remaining = BUDGET;
-        self.history.truncate(CAPACITY);
-        self.history.retain(|entry| {
-            if let Some(n) = remaining.checked_sub(entry.content.bytes()) {
-                remaining = n;
-                true
-            } else {
-                false
-            }
-        });
-        true
+            .is_none_or(|(first, _)| first.id != item.id);
+        self.history.retain(|(e, _)| e.id != item.id);
+        self.history.insert(0, (item, now));
+        self.prune(config, now) || changed
     }
     // Apply to a candidate first; a failed disk write must not change the visible order.
     pub fn edit(&mut self, edit: Edit, path: &Path) -> Result<()> {
         let mut next = self.favorites.clone();
         match edit {
             Edit::Delete(id) => {
-                self.history.retain(|e| e.id != id);
+                self.history.retain(|(e, _)| e.id != id);
                 return Ok(());
             }
             Edit::Clear => {
@@ -161,7 +179,7 @@ impl Shelf {
             }
         }
         ensure!(
-            next.len() <= CAPACITY
+            next.len() <= FAVORITE_CAPACITY
                 && next.iter().map(|e| e.content.bytes()).sum::<usize>() <= BUDGET,
             "常用内容已满，请先移除部分条目"
         );
@@ -187,7 +205,7 @@ impl Shelf {
             f => f?,
         };
         let mut buf = Vec::new();
-        let limit = BUDGET + CAPACITY * 12 + HEADER.len();
+        let limit = BUDGET + FAVORITE_CAPACITY * 12 + HEADER.len();
         file.take(limit as u64 + 1).read_to_end(&mut buf)?;
         ensure!(
             buf.len() <= limit && buf.starts_with(HEADER),
@@ -197,7 +215,10 @@ impl Shelf {
         let mut shelf = Self::default();
         let mut remaining = BUDGET;
         while reader.position() < reader.get_ref().len() as u64 {
-            ensure!(shelf.favorites.len() < CAPACITY, "常用内容数量异常");
+            ensure!(
+                shelf.favorites.len() < FAVORITE_CAPACITY,
+                "常用内容数量异常"
+            );
             let mut number = || -> Result<u32> {
                 let mut n = [0; 4];
                 reader.read_exact(&mut n)?;
@@ -227,25 +248,66 @@ impl Shelf {
 mod tests {
     use super::*;
     #[test]
+    fn recopy_extends_age_and_expiry_does_not_unpin() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut shelf = Shelf::default();
+        let config = QuickClipConfig {
+            retention_months: 1,
+            ..Default::default()
+        };
+        let start = "2024-01-31T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let day = chrono::Duration::days(1);
+        let text = || Content::Text("again".into());
+        shelf.record(Content::Text("pinned".into()), &config, start);
+        shelf
+            .edit(Edit::Favorite(1), &dir.path().join("favorites"))
+            .unwrap();
+        shelf.record(text(), &config, start);
+        assert!(!shelf.record(text(), &config, start + day));
+        assert!(!shelf.prune(&config, start + day * 28));
+        assert!(shelf.prune(&config, start + day * 29));
+        assert_eq!(shelf.history().len(), 1);
+        assert!(shelf.prune(&config, start + day * 30));
+        assert_eq!(shelf.history().len(), 0);
+        assert_eq!(shelf.favorites[0].id, 1);
+    }
+    #[test]
+    fn reducing_limit_keeps_most_recent_records() {
+        let mut shelf = Shelf::default();
+        let mut config = QuickClipConfig::default();
+        let now = Utc::now();
+        for n in 0..100 {
+            shelf.record(Content::Text(n.to_string()), &config, now);
+        }
+        assert_eq!(shelf.history().len(), 100);
+        config.max_entries = 2;
+        assert!(shelf.prune(&config, now));
+        assert_eq!(shelf.history().map(|e| e.id).collect::<Vec<_>>(), [100, 99]);
+    }
+    #[test]
     fn search_repeat_and_clear_do_not_change_saved_order() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("favorites");
         let mut shelf = Shelf::default();
         let text = || Content::Text("  Test\n中文  ".into());
-        assert!(shelf.record(text()));
-        assert!(!shelf.record(text()));
-        assert!(shelf.history[0].matches("test\n中"));
+        assert!(shelf.record(text(), &QuickClipConfig::default(), Utc::now()));
+        assert!(!shelf.record(text(), &QuickClipConfig::default(), Utc::now()));
+        assert!(shelf.history[0].0.matches("test\n中"));
         shelf.edit(Edit::Favorite(1), &path).unwrap();
         let image = RgbaImage::from_pixel(400, 40, image::Rgba([1, 2, 3, 4]));
-        shelf.record(Content::Image(image.clone()));
+        shelf.record(
+            Content::Image(image.clone()),
+            &QuickClipConfig::default(),
+            Utc::now(),
+        );
         assert_eq!(
-            shelf.history[0].thumbnail.as_ref().unwrap().dimensions(),
+            shelf.history[0].0.thumbnail.as_ref().unwrap().dimensions(),
             (96, 10)
         );
         shelf.edit(Edit::Favorite(2), &path).unwrap();
         shelf.edit(Edit::Move { from: 2, to: 1 }, &path).unwrap();
-        shelf.record(text());
-        assert_eq!(shelf.history[0].id, 1);
+        shelf.record(text(), &QuickClipConfig::default(), Utc::now());
+        assert_eq!(shelf.history[0].0.id, 1);
         assert_eq!(shelf.history.len(), 2);
         shelf.edit(Edit::Clear, &path).unwrap();
         assert!(shelf.history.is_empty());
@@ -260,11 +322,19 @@ mod tests {
     fn invalid_data_is_bounded_and_failed_writes_are_transactional() {
         let dir = tempfile::tempdir().unwrap();
         let mut shelf = Shelf::default();
-        assert!(!shelf.record(Content::Text(" ".repeat(TEXT_LIMIT + 1))));
-        for i in 0..CAPACITY + 2 {
-            shelf.record(Content::Text(i.to_string()));
+        let config = QuickClipConfig {
+            max_entries: 3,
+            ..Default::default()
+        };
+        assert!(!shelf.record(
+            Content::Text(" ".repeat(TEXT_LIMIT + 1)),
+            &config,
+            Utc::now()
+        ));
+        for i in 0..config.max_entries + 2 {
+            shelf.record(Content::Text(i.to_string()), &config, Utc::now());
         }
-        assert_eq!(shelf.history.len(), CAPACITY);
+        assert_eq!(shelf.history.len(), config.max_entries);
         assert!(shelf.get(2).is_none());
         assert!(shelf.edit(Edit::Favorite(3), dir.path()).is_err());
         assert!(shelf.favorites.is_empty());

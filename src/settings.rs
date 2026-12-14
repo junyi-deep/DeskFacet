@@ -161,6 +161,8 @@ pub struct Settings {
     quick_enabled: bool,
     quick_paste: bool,
     quick_key: Entity<InputState>,
+    quick_limit: Entity<InputState>,
+    quick_months: Entity<InputState>,
     screenshot_key: Entity<InputState>,
     paste_key: Entity<InputState>,
     save_path: Entity<InputState>,
@@ -236,6 +238,8 @@ impl Settings {
                 let mut input =
                     |value: String| cx.new(|cx| InputState::new(w, cx).default_value(value));
                 let quick_key = input(config.quick_clip.shortcut.clone());
+                let quick_limit = input(config.quick_clip.max_entries.to_string());
+                let quick_months = input(config.quick_clip.retention_months.to_string());
                 let screenshot_key = input(
                     config
                         .hotkeys
@@ -363,6 +367,14 @@ impl Settings {
                             },
                         ));
                     }
+                    // Do not evict history on partially typed numbers.
+                    for input in [&quick_limit, &quick_months] {
+                        subscriptions.push(cx.subscribe(input, |v, _, event: &InputEvent, cx| {
+                            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                                v.save(cx);
+                            }
+                        }));
+                    }
                     for input in [
                         &quick_key,
                         &screenshot_key,
@@ -426,6 +438,8 @@ impl Settings {
                         quick_enabled: config.quick_clip.enabled,
                         quick_paste: config.quick_clip.auto_paste,
                         quick_key,
+                        quick_limit,
+                        quick_months,
                         screenshot_key,
                         paste_key,
                         save_path,
@@ -613,6 +627,20 @@ impl Settings {
             c.quick_clip.enabled = self.quick_enabled;
             c.quick_clip.auto_paste = self.quick_paste;
             c.quick_clip.shortcut = self.quick_key.read(cx).value().trim().to_string();
+            c.quick_clip.max_entries = self
+                .quick_limit
+                .read(cx)
+                .value()
+                .trim()
+                .parse()
+                .context("剪贴板历史数量须为整数")?;
+            c.quick_clip.retention_months = self
+                .quick_months
+                .read(cx)
+                .value()
+                .trim()
+                .parse()
+                .context("剪贴板保留月数须为整数")?;
             c.clicks = self.clicks.config.clone();
             c.ime = self.ime.clone();
             c.ime.colors = self
@@ -724,6 +752,8 @@ impl Settings {
                     && !crate::is_docs_demo()
                 {
                     crate::quick_clip::sync(cx);
+                } else if config.quick_clip != previous.quick_clip {
+                    crate::quick_clip::refresh(cx);
                 }
                 if config.clicks != previous.clicks && !cfg!(test) && !crate::is_docs_demo() {
                     crate::click_effects::sync(cx);
@@ -1161,6 +1191,26 @@ impl Settings {
                         })),
                 )
                 .icon("copy"),
+            )
+            .child(
+                row(
+                    "最多保留条数",
+                    "1–100000 条，默认 5000 条。历史内容合计最多 96 MiB，超限时优先保留新记录。",
+                    div()
+                        .w_32()
+                        .child(Input::new(&self.quick_limit).aria_label("剪贴板历史最多保留条数")),
+                )
+                .icon("list-ordered"),
+            )
+            .child(
+                row(
+                    "最长保留月数",
+                    "1–120 个月，默认 6 个月。从最后一次复制起算，常用内容不受影响。",
+                    div()
+                        .w_32()
+                        .child(Input::new(&self.quick_months).aria_label("剪贴板历史最长保留月数")),
+                )
+                .icon("calendar"),
             )
             .child(
                 div()
@@ -2663,6 +2713,10 @@ mod tests {
             "power",
             "info",
             "star",
+            "pin",
+            "pin-filled",
+            "x",
+            "calendar",
             "copy",
             "trash",
             "grip-vertical",
@@ -2686,6 +2740,10 @@ mod tests {
                         v.show_section(12, cx);
                         v.quick_enabled = true;
                         v.quick_paste = false;
+                        v.quick_limit
+                            .update(cx, |input, cx| input.replace_all("250", w, cx));
+                        v.quick_months
+                            .update(cx, |input, cx| input.replace_all("3", w, cx));
                         v.quick_key.update(cx, |input, cx| {
                             input.replace_all("Ctrl+Shift+V".to_owned(), w, cx)
                         });
@@ -2700,6 +2758,8 @@ mod tests {
         assert!(loaded.quick_clip.enabled);
         assert!(!loaded.quick_clip.auto_paste);
         assert_eq!(loaded.quick_clip.shortcut, "Ctrl+Shift+V");
+        assert_eq!(loaded.quick_clip.max_entries, 250);
+        assert_eq!(loaded.quick_clip.retention_months, 3);
         assert_eq!(loaded.hotkeys, Config::default().hotkeys);
     }
 

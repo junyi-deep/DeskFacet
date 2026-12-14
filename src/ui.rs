@@ -10,6 +10,7 @@ gpui_kit::assets::icon_assets!(
         Asterisk,
         Bell,
         Braces,
+        Calendar,
         CaseSensitive,
         Circle,
         ClipboardList,
@@ -36,6 +37,7 @@ gpui_kit::assets::icon_assets!(
         Monitor,
         Moon,
         MousePointer2,
+        MousePointerClick,
         Palette,
         Pencil,
         Pin,
@@ -55,12 +57,18 @@ gpui_kit::assets::icon_assets!(
         TextWrap,
         Triangle,
         Type,
+        X,
     ]
 );
 
 pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if path == "icons/pin-filled.svg" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/pin-filled.svg"
+            ))));
+        }
         if let Some(bytes) = AppIcons.load(path)? {
             return Ok(Some(bytes));
         }
@@ -70,6 +78,9 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(AppIcons.list(path)?);
+        if "icons/pin-filled.svg".starts_with(path) {
+            paths.push("icons/pin-filled.svg".into());
+        }
         paths.sort();
         paths.dedup();
         Ok(paths)

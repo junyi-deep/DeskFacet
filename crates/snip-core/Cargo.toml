@@ -6,6 +6,7 @@ license = "Apache-2.0"
 
 [dependencies]
 anyhow.workspace = true
+chrono = "0.4"
 image.workspace = true
 serde.workspace = true
 tracing.workspace = true
