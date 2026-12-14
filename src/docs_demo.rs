@@ -23,7 +23,7 @@ pub fn run(cx: &mut App) {
         .next()
         .and_then(|index| index.parse::<usize>().ok())
         .unwrap_or(0)
-        .min(11);
+        .min(12);
     let screen = cx
         .displays()
         .into_iter()
@@ -78,6 +78,7 @@ pub fn run(cx: &mut App) {
                         let handle = crate::settings::Settings::open_section(11, cx)?;
                         cx.global_mut::<Runtime>().settings = Some(handle);
                     }
+                    "quick-clip" => crate::quick_clip::fixture(image.as_ref().clone(), cx),
                     "clipboard-pin" => {
                         app::handle(
                             crate::app::Event::Pin(app::PreparedImage::from_clipboard(image), None),

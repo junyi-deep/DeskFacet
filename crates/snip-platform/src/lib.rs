@@ -51,6 +51,7 @@ use raw_window_handle::RawWindowHandle;
 use snip_core::geometry::{DisplayMap, Point, Rect};
 use std::{borrow::Cow, sync::Arc};
 mod clipboard;
+pub mod quick_clip;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct InputMode {

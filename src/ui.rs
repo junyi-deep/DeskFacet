@@ -1,4 +1,4 @@
-use gpui_kit::component::{ActiveTheme, Theme, ThemeConfig, ThemeConfigColors, ThemeMode};
+use gpui_kit::component::{ActiveTheme, Icon, Theme, ThemeConfig, ThemeConfigColors, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::{borrow::Cow, rc::Rc};
@@ -12,6 +12,10 @@ gpui_kit::assets::icon_assets!(
         Braces,
         CaseSensitive,
         Circle,
+        ClipboardList,
+        Copy,
+        Star,
+        Trash,
         Download,
         Diamond,
         Droplet,
@@ -260,6 +264,11 @@ pub fn panel(cx: &App) -> Div {
         .line_height(px(19.))
 }
 
+pub(crate) fn glyph(name: &str, size: f32) -> Icon {
+    Icon::default()
+        .path(format!("icons/{name}.svg"))
+        .size(px(size))
+}
 pub fn detail(cx: &App) -> Div {
     div()
         .text_size(px(DETAIL))

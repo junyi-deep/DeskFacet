@@ -22,6 +22,7 @@ pub enum Command {
     LongCapture,
     Gif,
     Paste,
+    QuickClip,
     Ocr,
     Trail,
     HidePins,
@@ -229,6 +230,7 @@ gpui_kit::actions!(
         LongCapture,
         Gif,
         Paste,
+        QuickClip,
         Ocr,
         Trail,
         HidePins,
@@ -497,6 +499,7 @@ pub fn start(cx: &mut App, smoke_test: bool) {
     action!(LongCapture, Command::LongCapture);
     action!(Gif, Command::Gif);
     action!(Paste, Command::Paste);
+    action!(QuickClip, Command::QuickClip);
     action!(Ocr, Command::Ocr);
     action!(Trail, Command::Trail);
     action!(HidePins, Command::HidePins);
@@ -532,6 +535,7 @@ pub fn start(cx: &mut App, smoke_test: bool) {
     let theme = cx.global::<Runtime>().config.theme.clone();
     crate::ui::install_theme(&theme, cx);
     if !smoke_test {
+        crate::quick_clip::sync(cx);
         crate::updates::start(cx);
         cx.defer(sync_login_item);
         crate::ime_indicator::sync(cx);
@@ -582,6 +586,13 @@ fn menu(cx: &mut App) -> Vec<MenuItem> {
         MenuItem::action(
             crate::ui::hotkey_label("剪贴板贴图", hotkeys.get("paste_image")),
             Paste,
+        ),
+        MenuItem::action(
+            crate::ui::hotkey_label("快捷剪贴板…", {
+                let prefs = &cx.global::<Runtime>().config.quick_clip;
+                prefs.enabled.then_some(&prefs.shortcut)
+            }),
+            QuickClip,
         ),
         MenuItem::action("识别剪贴板图片文字…", Ocr),
         MenuItem::separator(),
@@ -736,6 +747,7 @@ pub(crate) fn handle(event: Event, cx: &mut App) {
                 }
                 crate::effects::raise(cx);
             }
+            Command::QuickClip => crate::quick_clip::open(cx),
             Command::History => crate::updates::open_section(8, cx),
             Command::Settings => open_settings(cx),
             Command::About => crate::updates::open_section(10, cx),

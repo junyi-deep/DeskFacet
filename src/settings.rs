@@ -1,4 +1,5 @@
 use crate::app::{self, Command, Runtime};
+use crate::ui::glyph;
 use anyhow::Context as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -22,7 +23,7 @@ use snip_core::ime::{
     parse_color,
 };
 
-const SECTION_ICONS: [&str; 12] = [
+const SECTION_ICONS: [&str; 13] = [
     "settings-2",
     "frame",
     "square",
@@ -35,6 +36,7 @@ const SECTION_ICONS: [&str; 12] = [
     "palette",
     "download",
     "case-sensitive",
+    "clipboard-list",
 ];
 
 fn tracking_slider(slider: &Entity<SliderState>, label: &str, value: String) -> impl IntoElement {
@@ -109,6 +111,7 @@ fn merge_settings(mut current: Config, baseline: &Config, draft: &Config) -> Con
         format,
         save_directory,
         hotkeys,
+        quick_clip,
         gif.fps,
         gif.max_seconds,
         gif.max_width,
@@ -150,6 +153,9 @@ pub struct Settings {
     save_error: bool,
     pending: bool,
     autosave: Option<Task<()>>,
+    quick_enabled: bool,
+    quick_paste: bool,
+    quick_key: Entity<InputState>,
     screenshot_key: Entity<InputState>,
     paste_key: Entity<InputState>,
     save_path: Entity<InputState>,
@@ -223,6 +229,7 @@ impl Settings {
                     .collect();
                 let mut input =
                     |value: String| cx.new(|cx| InputState::new(w, cx).default_value(value));
+                let quick_key = input(config.quick_clip.shortcut.clone());
                 let screenshot_key = input(
                     config
                         .hotkeys
@@ -351,6 +358,7 @@ impl Settings {
                         ));
                     }
                     for input in [
+                        &quick_key,
                         &screenshot_key,
                         &paste_key,
                         &save_path,
@@ -403,6 +411,9 @@ impl Settings {
                         save_error: false,
                         pending: false,
                         autosave: None,
+                        quick_enabled: config.quick_clip.enabled,
+                        quick_paste: config.quick_clip.auto_paste,
+                        quick_key,
                         screenshot_key,
                         paste_key,
                         save_path,
@@ -587,6 +598,9 @@ impl Settings {
             let mut c = self.baseline.clone();
             c.launch_at_login = self.launch_at_login;
             c.show_settings_on_start = self.show_on_start;
+            c.quick_clip.enabled = self.quick_enabled;
+            c.quick_clip.auto_paste = self.quick_paste;
+            c.quick_clip.shortcut = self.quick_key.read(cx).value().trim().to_string();
             c.ime = self.ime.clone();
             c.ime.colors = self
                 .ime_colors
@@ -681,7 +695,9 @@ impl Settings {
                 let refresh_pins = config.pin != previous.pin;
                 let restart_trail =
                     config.trail != previous.trail && !cx.global::<Runtime>().trails.is_empty();
-                let update_hotkeys = config.hotkeys != previous.hotkeys;
+                let update_hotkeys = config.hotkeys != previous.hotkeys
+                    || config.quick_clip.enabled != previous.quick_clip.enabled
+                    || config.quick_clip.shortcut != previous.quick_clip.shortcut;
                 cx.global_mut::<Runtime>().config = config.clone();
                 self.baseline = draft;
                 if config.launch_at_login != previous.launch_at_login
@@ -689,6 +705,12 @@ impl Settings {
                     && !crate::is_docs_demo()
                 {
                     cx.defer(app::sync_login_item);
+                }
+                if config.quick_clip.enabled != previous.quick_clip.enabled
+                    && !cfg!(test)
+                    && !crate::is_docs_demo()
+                {
+                    crate::quick_clip::sync(cx);
                 }
                 if config.ime != previous.ime {
                     crate::ime_indicator::sync(cx);
@@ -1079,6 +1101,73 @@ impl Settings {
             })
     }
 
+    fn quick_settings(&self, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .v_flex()
+            .child(
+                row(
+                    "启用快捷剪贴板",
+                    "开启后记录新复制的文字和图片。关闭或退出时清空历史，常用内容保存在本机。",
+                    Switch::new("quick-enabled")
+                        .checked(self.quick_enabled)
+                        .accessibility_label("启用快捷剪贴板")
+                        .on_click(cx.listener(|v, checked, _, cx| {
+                            v.quick_enabled = *checked;
+                            v.save(cx);
+                        })),
+                )
+                .icon("clipboard-list"),
+            )
+            .child(
+                row(
+                    "打开快捷键",
+                    "留空可禁用快捷键",
+                    div()
+                        .w_48()
+                        .child(Input::new(&self.quick_key).aria_label("打开快捷剪贴板的快捷键")),
+                )
+                .icon("square-terminal"),
+            )
+            .child(
+                row(
+                    "复制后自动粘贴",
+                    if cfg!(target_os = "macos") {
+                        "回车或双击粘贴到原应用，需允许辅助功能。"
+                    } else {
+                        "回车或双击粘贴到原窗口。"
+                    },
+                    Switch::new("quick-paste")
+                        .checked(self.quick_paste)
+                        .accessibility_label("复制后自动粘贴")
+                        .on_click(cx.listener(|v, checked, _, cx| {
+                            v.quick_paste = *checked;
+                            v.save(cx);
+                        })),
+                )
+                .icon("copy"),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .mt_3()
+                    .gap_2()
+                    .child(
+                        Button::new("quick-open")
+                            .small()
+                            .primary()
+                            .label("打开剪贴板")
+                            .disabled(!self.quick_enabled)
+                            .on_click(|_, _, cx| app::command(cx, Command::QuickClip)),
+                    )
+                    .child(
+                        Button::new("quick-clear")
+                            .small()
+                            .label("清空历史")
+                            .disabled(!self.quick_enabled)
+                            .on_click(|_, w, cx| crate::quick_clip::clear(w, cx)),
+                    ),
+            )
+    }
     fn ime_settings(&self, cx: &Context<Self>) -> impl IntoElement {
         let color = picker_hex(&self.ime_colors[0], cx);
         let preview_color = rgba(parse_color(&color).unwrap_or(0x36a9efff)).into();
@@ -1376,11 +1465,6 @@ impl SettingsRow {
         self
     }
 }
-fn glyph(name: &str, size: f32) -> Icon {
-    Icon::default()
-        .path(format!("icons/{name}.svg"))
-        .size(px(size))
-}
 fn key_hint(key: &'static str, label: &'static str, cx: &App) -> Div {
     div()
         .h_flex()
@@ -1494,6 +1578,7 @@ impl Render for Settings {
             "外观",
             "软件更新",
             "输入法指示器",
+            "快捷剪贴板",
         ];
         let mut nav = div()
             .id("settings-navigation")
@@ -1505,8 +1590,8 @@ impl Render for Settings {
             .text_color(cx.theme().sidebar_foreground)
             .border_r_1()
             .border_color(cx.theme().sidebar_border)
-            .p_3()
-            .gap(px(2.))
+            .p_2()
+            .gap(px(1.))
             .child(
                 div()
                     .text_size(px(15.))
@@ -1532,7 +1617,7 @@ impl Render for Settings {
                             .child("DeskFacet"),
                     ),
             );
-        for i in [0, 1, 2, 3, 4, 5, 6, 11, 7, 8, 9, 10] {
+        for i in [0, 1, 2, 12, 3, 4, 5, 6, 11, 7, 8, 9, 10] {
             let name = &names[i];
             if let Some(group) = match i {
                 0 => Some("工作流"),
@@ -1546,7 +1631,7 @@ impl Render for Settings {
                 Button::new(("section", i))
                     .ghost()
                     .w_full()
-                    .h(px(27.))
+                    .h(px(26.))
                     .tab_stop(true)
                     .accessibility_label(*name)
                     .child(
@@ -2157,6 +2242,7 @@ impl Render for Settings {
                 );
             }
 
+            12 => content = content.child(self.quick_settings(cx)),
             11 => content = content.child(self.ime_settings(cx)),
             _ => {
                 let proxy_modes = div().h_flex().gap_1().children(
@@ -2521,13 +2607,48 @@ mod tests {
 
     #[test]
     fn settings_navigation_icons_are_embedded() {
-        for name in SECTION_ICONS.into_iter().chain(["power", "info"]) {
+        for name in SECTION_ICONS.into_iter().chain([
+            "power",
+            "info",
+            "star",
+            "copy",
+            "trash",
+            "grip-vertical",
+            "type",
+        ]) {
             let path = format!("icons/{name}.svg");
             assert!(
                 matches!(crate::ui::Assets.load(&path), Ok(Some(bytes)) if !bytes.is_empty()),
                 "missing settings icon {path}"
             );
         }
+    }
+
+    #[gpui_kit::test]
+    fn quick_clip_saves_custom_binding_and_copy_only_mode(cx: &mut TestAppContext) {
+        let (handle, view, directory) = fixture(cx);
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |v, cx| {
+                        v.show_section(12, cx);
+                        v.quick_enabled = true;
+                        v.quick_paste = false;
+                        v.quick_key.update(cx, |input, cx| {
+                            input.replace_all("Ctrl+Shift+V".to_owned(), w, cx)
+                        });
+                    });
+                })
+                .unwrap();
+        });
+        cx.run_until_parked();
+        wait_for_save(cx);
+        let (loaded, warning) = Config::load(&directory.path().join("config.toml"));
+        assert!(warning.is_none());
+        assert!(loaded.quick_clip.enabled);
+        assert!(!loaded.quick_clip.auto_paste);
+        assert_eq!(loaded.quick_clip.shortcut, "Ctrl+Shift+V");
+        assert_eq!(loaded.hotkeys, Config::default().hotkeys);
     }
 
     #[gpui_kit::test]

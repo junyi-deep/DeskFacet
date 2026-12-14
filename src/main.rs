@@ -17,6 +17,7 @@ mod ocr_worker;
 mod overlay;
 mod perf_probe;
 mod pin;
+mod quick_clip;
 mod settings;
 mod task_toolbar;
 mod ui;

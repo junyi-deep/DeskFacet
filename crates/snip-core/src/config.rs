@@ -17,6 +17,7 @@ pub struct Config {
     pub save_directory: PathBuf,
     pub format: String,
     pub history_limit: usize,
+    pub quick_clip: QuickClipConfig,
     pub hotkeys: BTreeMap<String, String>,
     pub gif: GifConfig,
     pub trail: TrailConfig,
@@ -24,6 +25,22 @@ pub struct Config {
     pub updates: UpdateConfig,
     pub pin: PinConfig,
     pub ocr: crate::ocr_config::OcrConfig,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuickClipConfig {
+    pub enabled: bool,
+    pub shortcut: String,
+    pub auto_paste: bool,
+}
+impl Default for QuickClipConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            shortcut: "Ctrl+`".into(),
+            auto_paste: true,
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -198,6 +215,7 @@ impl Default for Config {
                 .join("DeskFacet"),
             format: "png".into(),
             history_limit: 100,
+            quick_clip: Default::default(),
             hotkeys: BTreeMap::from([
                 ("screenshot".into(), "F1".into()),
                 ("paste_image".into(), "F3".into()),

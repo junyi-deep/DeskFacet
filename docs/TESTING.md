@@ -1,5 +1,12 @@
 # 实际测试记录
 
+## 2026-12-14 · 快捷剪贴板 v0.1.4（#9）
+
+- 本机 macOS ARM64：`cargo fmt --all -- --check`、`cargo check --locked --workspace`、`cargo build --locked` 和 `cargo test --locked --workspace` 通过。176 项通过、5 项忽略（4 项桌面/权限、1 项原生发布包验证）。覆盖快捷键启用、清空与冲突，设置持久化，历史去重、容量和损坏文件，收藏重排及图像像素往返，GPUI 搜索、方向键、Tab、Esc 与新条目到达时的选中状态。
+- 在本机分别运行 `target/debug/DeskFacet --docs-demo quick-clip` 与 `target/debug/DeskFacet --docs-demo settings-dark 12`。使用合成数据检查[列表与缩略图](ui-screenshots/v0.1.4-quick-clip.png)和[最小深色设置窗口](ui-screenshots/v0.1.4-quick-clip-settings.png)，收紧侧栏后底部完整显示。示例模式不启用系统剪贴板读写。
+- `cargo clippy --locked -p snip-platform --all-targets --target x86_64-pc-windows-msvc -- -D warnings` 在 Mac 交叉检查通过。Windows 原生应用由标签流水线构建。
+- 待双平台桌面实测：从偏好设置启用，在外部编辑器依次复制测试文字和图片，Ctrl + 反引号调出；搜索后 Ctrl + 数字、回车及双击应粘贴回原应用，禁用自动粘贴或点击复制图标时不输入。验证焦点被抢、权限不足时不向其他应用发送输入。给两项加星，拖动换序后重启，确认常用顺序和原图保留、历史为空。改键后检查旧键注销，关闭后确认新键也已释放。
+
 以下历史记录中的产品名称、命令及示例路径已统一为 DeskFacet。复查旧版时，以对应标签中的应用标识和实际文件名为准。
 
 ## 2026-12-13 · v0.1.1 → v0.1.2 升级兼容性

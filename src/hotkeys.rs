@@ -108,6 +108,7 @@ fn mac_keycode(key: global_hotkey::hotkey::Code) -> Option<u32> {
         C::Tab => 48,
         C::Space => 49,
         C::Backspace => 51,
+        C::Backquote => 50,
         C::Escape => 53,
         C::ArrowLeft => 123,
         C::ArrowRight => 124,
@@ -137,6 +138,14 @@ fn parse(config: &Config) -> Result<Vec<(HotKey, Command)>> {
         ("settings", Command::Settings),
     ]);
     let mut parsed = vec![];
+    if config.quick_clip.enabled && !config.quick_clip.shortcut.is_empty() {
+        let key = config
+            .quick_clip
+            .shortcut
+            .parse::<HotKey>()
+            .context("无法解析快捷剪贴板的快捷键")?;
+        parsed.push((key, Command::QuickClip));
+    }
     for (name, value) in &config.hotkeys {
         if value.is_empty() {
             continue;
@@ -254,6 +263,7 @@ mod tests {
         use global_hotkey::hotkey::{Code, HotKey, Modifiers};
         assert_eq!(super::mac_keycode(Code::F1), Some(122));
         assert_eq!(super::mac_keycode(Code::F3), Some(99));
+        assert_eq!(super::mac_keycode(Code::Backquote), Some(50));
         let custom = "Command+Shift+S".parse::<HotKey>().unwrap();
         assert!(custom.mods.contains(Modifiers::META | Modifiers::SHIFT));
         assert_eq!(super::mac_keycode(custom.key), Some(1));
@@ -292,4 +302,20 @@ mod registration_tests {
         keys.apply(&config).unwrap();
         assert!(keys.command(working.id()).is_none());
     }
+}
+
+#[test]
+fn quick_clip_is_opt_in_rebindable_and_checked_for_collisions() {
+    let mut config = Config::default();
+    assert_eq!(parse(&config).unwrap().len(), 2);
+    config.quick_clip.enabled = true;
+    let keys = parse(&config).unwrap();
+    assert!(keys.iter().any(
+        |(key, action)| *key == "Ctrl+Backquote".parse::<HotKey>().unwrap()
+            && matches!(action, Command::QuickClip)
+    ));
+    config.quick_clip.shortcut = "f1".into();
+    assert!(validate(&config).is_err());
+    config.quick_clip.shortcut.clear();
+    assert_eq!(parse(&config).unwrap().len(), 2);
 }

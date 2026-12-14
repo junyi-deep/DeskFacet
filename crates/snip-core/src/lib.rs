@@ -12,5 +12,6 @@ pub mod recording;
 
 pub use fontdue;
 
+pub mod clip_history;
 pub mod clipboard;
 pub mod history;
