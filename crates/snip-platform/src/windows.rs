@@ -202,6 +202,16 @@ pub fn cursor_in_window(handle: RawWindowHandle, scale: f32) -> Result<Point> {
     }
     client_point(handle, p, scale)
 }
+pub fn desktop_to_client(handle: RawWindowHandle, position: Point, scale: f32) -> Result<Point> {
+    client_point(
+        handle,
+        POINT {
+            x: position.x as i32,
+            y: position.y as i32,
+        },
+        scale,
+    )
+}
 fn client_point(handle: RawWindowHandle, mut p: POINT, scale: f32) -> Result<Point> {
     unsafe {
         ScreenToClient(hwnd(handle)?, &mut p).ok()?;
@@ -643,6 +653,30 @@ mod tests {
     }
 }
 
+// Reuse the existing low-level mouse hook. Only button-down events are
+// forwarded, and the callback never consumes or delays native input.
+type ClickCallback = Box<dyn Fn(usize, Point) + Send>;
+static CLICK_SENDER: std::sync::Mutex<Option<ClickCallback>> = std::sync::Mutex::new(None);
+pub struct ClickMonitor;
+impl Drop for ClickMonitor {
+    fn drop(&mut self) {
+        if let Ok(mut sender) = CLICK_SENDER.lock() {
+            *sender = None;
+        }
+    }
+}
+pub fn watch_clicks(sender: impl Fn(usize, Point) + Send + 'static) -> Result<ClickMonitor> {
+    ensure!(
+        WHEEL_THREAD.load(std::sync::atomic::Ordering::Relaxed) != 0,
+        "鼠标监听不可用"
+    );
+    let mut slot = CLICK_SENDER
+        .lock()
+        .map_err(|_| anyhow::anyhow!("鼠标监听不可用"))?;
+    *slot = Some(Box::new(sender));
+    Ok(ClickMonitor)
+}
+
 static WHEEL_TARGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static WHEEL_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 type WheelCallback = Box<dyn Fn(u64, f32, bool) -> bool>;
@@ -664,6 +698,21 @@ pub fn watch_pin_wheel(sender: impl Fn(u64, f32, bool) -> bool + Send + 'static)
             l: LPARAM,
         ) -> windows::Win32::Foundation::LRESULT {
             unsafe {
+                if code >= 0 {
+                    let index = match w.0 as u32 {
+                        WM_LBUTTONDOWN => Some(0),
+                        WM_RBUTTONDOWN => Some(1),
+                        WM_MBUTTONDOWN => Some(2),
+                        _ => None,
+                    };
+                    if let Some(index) = index
+                        && let Ok(slot) = CLICK_SENDER.try_lock()
+                        && let Some(send) = slot.as_ref()
+                    {
+                        let p = (*(l.0 as *const MSLLHOOKSTRUCT)).pt;
+                        send(index, Point::new(p.x as f32, p.y as f32));
+                    }
+                }
                 let id = WHEEL_TARGET.load(std::sync::atomic::Ordering::Relaxed);
                 if code >= 0 && w.0 == WM_MOUSEWHEEL as usize && id != 0 {
                     let data = &*(l.0 as *const MSLLHOOKSTRUCT);

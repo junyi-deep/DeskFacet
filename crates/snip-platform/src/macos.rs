@@ -297,6 +297,56 @@ fn rgba_from_cgimage(
 pub fn window_visible(handle: RawWindowHandle) -> Result<bool> {
     Ok(window(handle)?.isVisible())
 }
+/// AppKit sends local and other-application events to separate monitors.
+/// Both are installed and removed on the main thread.
+#[derive(Default)]
+pub struct ClickMonitor(Vec<Retained<AnyObject>>);
+impl Drop for ClickMonitor {
+    fn drop(&mut self) {
+        for handle in &self.0 {
+            // SAFETY: each token comes from add*Monitor below and is removed once.
+            unsafe {
+                objc2_app_kit::NSEvent::removeMonitor(handle);
+            }
+        }
+    }
+}
+
+pub fn watch_clicks(send: impl Fn(usize, Point) + Send + 'static) -> Result<ClickMonitor> {
+    use objc2_app_kit::{NSEvent, NSEventMask};
+    use std::{ptr::NonNull, rc::Rc};
+    let mask =
+        NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown;
+    let dispatch = Rc::new(move |event: NonNull<NSEvent>| {
+        // SAFETY: AppKit supplies a live event for the duration of the block.
+        let event = unsafe { event.as_ref() };
+        let button = event.buttonNumber() as usize;
+        if button < 3
+            && let Some(cg) = event.CGEvent()
+        {
+            let p = CGEvent::location(Some(&cg));
+            send(button, Point::new(p.x as f32, p.y as f32));
+        }
+    });
+    let global = dispatch.clone();
+    let block = block2::RcBlock::new(move |event: NonNull<NSEvent>| global(event));
+    let mut monitor = ClickMonitor::default();
+    monitor.0.push(
+        NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &block)
+            .context("无法监听桌面鼠标点击")?,
+    );
+    let local = block2::RcBlock::new(move |event: NonNull<NSEvent>| {
+        dispatch(event);
+        event.as_ptr()
+    });
+    // SAFETY: return the original event unchanged to AppKit.
+    monitor.0.push(
+        unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) }
+            .context("无法监听应用内鼠标点击")?,
+    );
+    Ok(monitor)
+}
+
 pub fn native_cursor() -> Result<Point> {
     let e = CGEvent::new(None).context("无法读取鼠标位置")?;
     let p = CGEvent::location(Some(&e));

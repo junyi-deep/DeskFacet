@@ -25,6 +25,7 @@ pub enum Command {
     QuickClip,
     Ocr,
     Trail,
+    ClickEffects,
     HidePins,
     ShowPins,
     RestorePins,
@@ -233,6 +234,7 @@ gpui_kit::actions!(
         QuickClip,
         Ocr,
         Trail,
+        ClickEffects,
         HidePins,
         ShowPins,
         RestorePins,
@@ -502,6 +504,7 @@ pub fn start(cx: &mut App, smoke_test: bool) {
     action!(QuickClip, Command::QuickClip);
     action!(Ocr, Command::Ocr);
     action!(Trail, Command::Trail);
+    action!(ClickEffects, Command::ClickEffects);
     action!(HidePins, Command::HidePins);
     action!(ShowPins, Command::ShowPins);
     action!(RestorePins, Command::RestorePins);
@@ -536,6 +539,7 @@ pub fn start(cx: &mut App, smoke_test: bool) {
     crate::ui::install_theme(&theme, cx);
     if !smoke_test {
         crate::quick_clip::sync(cx);
+        crate::click_effects::sync(cx);
         crate::updates::start(cx);
         cx.defer(sync_login_item);
         crate::ime_indicator::sync(cx);
@@ -600,6 +604,8 @@ fn menu(cx: &mut App) -> Vec<MenuItem> {
         MenuItem::action("显示所有贴图", ShowPins),
         MenuItem::action("恢复全部贴图交互", RestorePins),
         MenuItem::action("鼠标拖尾", Trail).checked(!cx.global::<Runtime>().trails.is_empty()),
+        MenuItem::action("鼠标点击特效", ClickEffects)
+            .checked(cx.global::<Runtime>().config.clicks.enabled),
         MenuItem::separator(),
         MenuItem::action("截图历史…", History),
         MenuItem::action("偏好设置…", Preferences),
@@ -704,6 +710,17 @@ pub(crate) fn handle(event: Event, cx: &mut App) {
                     }
                 });
             }
+            Command::ClickEffects => {
+                let enabled = !cx.global::<Runtime>().config.clicks.enabled;
+                cx.global_mut::<Runtime>().config.clicks.enabled = enabled;
+                crate::click_effects::sync(cx);
+                refresh_trail_controls(cx);
+                if !crate::is_docs_demo()
+                    && let Err(e) = cx.global::<Runtime>().config.save(&Config::path())
+                {
+                    status(cx, e.to_string());
+                }
+            }
             Command::Trail => {
                 if cx.global::<Runtime>().trails.is_empty() {
                     crate::effects::start(cx);
@@ -769,6 +786,7 @@ pub(crate) fn handle(event: Event, cx: &mut App) {
                 close_overlays(cx);
                 crate::effects::stop(cx);
                 crate::ime_indicator::stop(cx);
+                crate::click_effects::stop(cx);
                 cx.global_mut::<Runtime>().hotkeys.take();
                 if let Some(tray) = cx.global_mut::<Runtime>().tray.take() {
                     let _ = tray.close(cx);
@@ -953,8 +971,9 @@ fn start_capture(mode: CaptureMode, cx: &mut App) {
             return;
         }
     };
-    let needs_settle =
-        !cx.global::<Runtime>().trails.is_empty() || crate::ime_indicator::visible(cx);
+    let needs_settle = !cx.global::<Runtime>().trails.is_empty()
+        || crate::ime_indicator::visible(cx)
+        || crate::click_effects::active(cx);
     cx.global_mut::<Runtime>().capture_busy = true;
     set_trails_visible(cx, false);
     let tx = cx.global::<Runtime>().tx.clone();
@@ -1124,6 +1143,7 @@ pub fn close_overlays(cx: &mut App) {
     });
 }
 pub fn set_trails_visible(cx: &mut App, show: bool) {
+    crate::click_effects::set_capture_visible(cx, show);
     if !show {
         crate::ime_indicator::hide(cx);
     }

@@ -113,6 +113,7 @@ fn build(
                     } else {
                         450
                     },
+                    pixels_per_point: display.map.pixel_width as f32 / screen.width,
                     display,
                     rect,
                     gif,
@@ -208,6 +209,7 @@ fn toolbar_placement(selected: Rect, screen: Rect, gif: bool) -> Rect {
 }
 
 struct TaskToolbar {
+    pixels_per_point: f32,
     display: CapturedDisplay,
     rect: Rect,
     gif: bool,
@@ -412,6 +414,7 @@ impl TaskToolbar {
         config.gif.fps = self.rate;
         config.save_directory = temporary.path().to_path_buf();
         let (display, rect, excluded) = (self.display.id, self.rect, self.excluded);
+        let (map, scale) = (self.display.map, self.pixels_per_point);
         let control = self.control.clone();
         let timer = control.clone();
         cx.spawn(async move |this, cx| {
@@ -467,11 +470,18 @@ impl TaskToolbar {
                     cx.notify();
                 });
                 let show_cursor = config.gif.show_cursor;
+                let clicks = cx.update(|cx| {
+                    crate::click_effects::GifClicks::begin(control.clone(), map, rect, scale, cx)
+                });
                 record_gif(
                     config.gif,
                     path,
                     control,
-                    move || capture_frame(display, rect, excluded, show_cursor),
+                    move || {
+                        let mut frame = capture_frame(display, rect, excluded, show_cursor)?;
+                        clicks.composite(&mut frame);
+                        Ok(frame)
+                    },
                     move |result| {
                         let _ = tx.send_blocking(result);
                     },

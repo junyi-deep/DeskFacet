@@ -1,4 +1,5 @@
 pub mod annotation;
+pub mod clicks;
 pub mod config;
 pub mod editor_preferences;
 pub mod geometry;

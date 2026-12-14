@@ -6,6 +6,7 @@
 compile_error!("DeskFacet supports only macos-arm64 and win-amd64");
 mod animation;
 mod app;
+mod click_effects;
 #[cfg(debug_assertions)]
 mod docs_demo;
 mod editor;

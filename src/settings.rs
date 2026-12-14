@@ -1,3 +1,4 @@
+mod clicks;
 use crate::app::{self, Command, Runtime};
 use crate::ui::glyph;
 use anyhow::Context as _;
@@ -23,7 +24,7 @@ use snip_core::ime::{
     parse_color,
 };
 
-const SECTION_ICONS: [&str; 13] = [
+const SECTION_ICONS: [&str; 14] = [
     "settings-2",
     "frame",
     "square",
@@ -37,6 +38,7 @@ const SECTION_ICONS: [&str; 13] = [
     "download",
     "case-sensitive",
     "clipboard-list",
+    "mouse-pointer-click",
 ];
 
 fn tracking_slider(slider: &Entity<SliderState>, label: &str, value: String) -> impl IntoElement {
@@ -116,6 +118,9 @@ fn merge_settings(mut current: Config, baseline: &Config, draft: &Config) -> Con
         gif.max_seconds,
         gif.max_width,
         gif.show_cursor,
+        clicks.buttons,
+        clicks.in_gif,
+        clicks.show_in_capture,
         trail.width,
         trail.show_in_capture,
         trail.lifetime_ms,
@@ -161,6 +166,7 @@ pub struct Settings {
     save_path: Entity<InputState>,
     gif_seconds: Entity<InputState>,
     gif_width: Entity<InputState>,
+    clicks: clicks::ClickEditor,
     trail_width: Entity<InputState>,
     trail_life: Entity<InputState>,
     trail_animation: TrailAnimation,
@@ -394,6 +400,12 @@ impl Settings {
                     }
                     Self {
                         section: 0,
+                        clicks: clicks::ClickEditor::new(
+                            config.clicks.clone(),
+                            w,
+                            cx,
+                            &mut subscriptions,
+                        ),
                         baseline: config.clone(),
                         config_path: Config::path(),
                         launch_at_login: config.launch_at_login,
@@ -601,6 +613,7 @@ impl Settings {
             c.quick_clip.enabled = self.quick_enabled;
             c.quick_clip.auto_paste = self.quick_paste;
             c.quick_clip.shortcut = self.quick_key.read(cx).value().trim().to_string();
+            c.clicks = self.clicks.config.clone();
             c.ime = self.ime.clone();
             c.ime.colors = self
                 .ime_colors
@@ -711,6 +724,9 @@ impl Settings {
                     && !crate::is_docs_demo()
                 {
                     crate::quick_clip::sync(cx);
+                }
+                if config.clicks != previous.clicks && !cfg!(test) && !crate::is_docs_demo() {
+                    crate::click_effects::sync(cx);
                 }
                 if config.ime != previous.ime {
                     crate::ime_indicator::sync(cx);
@@ -1579,6 +1595,7 @@ impl Render for Settings {
             "软件更新",
             "输入法指示器",
             "快捷剪贴板",
+            "鼠标点击特效",
         ];
         let mut nav = div()
             .id("settings-navigation")
@@ -1617,7 +1634,7 @@ impl Render for Settings {
                             .child("DeskFacet"),
                     ),
             );
-        for i in [0, 1, 2, 12, 3, 4, 5, 6, 11, 7, 8, 9, 10] {
+        for i in [0, 1, 2, 12, 3, 4, 5, 6, 13, 11, 7, 8, 9, 10] {
             let name = &names[i];
             if let Some(group) = match i {
                 0 => Some("工作流"),
@@ -1949,6 +1966,7 @@ impl Render for Settings {
                                 v.save(cx);
                             })),
                     ))
+                    .child(self.gif_click_switch(cx))
                     .child(row(
                         "最长录制（秒）",
                         "1–600，达到上限后自动完成",
@@ -2243,6 +2261,7 @@ impl Render for Settings {
             }
 
             12 => content = content.child(self.quick_settings(cx)),
+            13 => content = content.child(self.click_settings(_window, cx)),
             11 => content = content.child(self.ime_settings(cx)),
             _ => {
                 let proxy_modes = div().h_flex().gap_1().children(
@@ -2603,6 +2622,39 @@ mod tests {
                 assert_eq!(cx.global::<Runtime>().config.trail.show_in_capture, enabled)
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn click_preferences_save_independent_buttons_and_keep_tray_toggle(cx: &mut TestAppContext) {
+        let (handle, view, directory) = fixture(cx);
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    cx.global_mut::<Runtime>().config.clicks.enabled = true;
+                    view.update(cx, |v, cx| {
+                        v.show_section(13, cx);
+                        v.clicks.config.buttons[1].enabled = false;
+                        v.clicks.config.buttons[2].style = snip_core::clicks::Style::Star;
+                        v.clicks.config.in_gif = false;
+                        v.save(cx);
+                    });
+                    let _ = w.draw(cx);
+                })
+                .unwrap();
+        });
+        let (loaded, warning) = Config::load(&directory.path().join("config.toml"));
+        assert!(warning.is_none());
+        assert!(loaded.clicks.enabled);
+        assert!(!loaded.clicks.in_gif);
+        assert_eq!(
+            loaded.clicks.buttons[0],
+            Config::default().clicks.buttons[0]
+        );
+        assert!(!loaded.clicks.buttons[1].enabled);
+        assert_eq!(
+            loaded.clicks.buttons[2].style,
+            snip_core::clicks::Style::Star
+        );
     }
 
     #[test]

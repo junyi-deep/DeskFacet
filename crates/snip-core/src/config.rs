@@ -21,6 +21,7 @@ pub struct Config {
     pub hotkeys: BTreeMap<String, String>,
     pub gif: GifConfig,
     pub trail: TrailConfig,
+    pub clicks: crate::clicks::ClickConfig,
     pub ime: crate::ime::IndicatorConfig,
     pub updates: UpdateConfig,
     pub pin: PinConfig,
@@ -222,6 +223,7 @@ impl Default for Config {
             ]),
             gif: GifConfig::default(),
             trail: TrailConfig::default(),
+            clicks: Default::default(),
             ime: Default::default(),
             updates: UpdateConfig::default(),
             pin: PinConfig::default(),
@@ -257,6 +259,7 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         self.ocr.validate()?;
         self.ime.validate()?;
+        self.clicks.validate()?;
         self.pin.color()?;
         ensure!(
             self.pin.border_width.is_finite() && (0.0..=8.0).contains(&self.pin.border_width),
