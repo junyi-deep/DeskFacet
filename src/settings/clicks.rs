@@ -47,9 +47,10 @@ impl ClickEditor {
         let sliders = config.buttons.each_ref().map(|b| {
             parameters(b).map(|(min, max, step, value)| {
                 cx.new(|_| {
+                    // Setting a bound clamps immediately. Duration starts above the default max of 100.
                     SliderState::new()
-                        .min(min)
                         .max(max)
+                        .min(min)
                         .step(step)
                         .default_value(value)
                 })
