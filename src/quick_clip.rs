@@ -487,6 +487,7 @@ impl Render for Detail {
             .child(if let Some(text) = &self.text {
                 div()
                     .id("clip-text")
+                    .debug_selector(|| "preview-text".to_string())
                     .w(self.bounds.width)
                     .max_h(self.bounds.height)
                     .overflow_y_scroll()
@@ -588,6 +589,8 @@ impl Picker {
         let preview = entry.clone();
         let mut row = div()
             .id(("clip", id))
+            .w_full()
+            .min_w_0()
             .h_flex()
             .items_center()
             .h(px(44.))
@@ -622,6 +625,7 @@ impl Picker {
             .child(
                 div()
                     .id(("select", id))
+                    .debug_selector(move || format!("clip-content-{id}"))
                     .h_flex()
                     .items_center()
                     .h_full()
@@ -815,6 +819,8 @@ impl Render for Picker {
                     .flex_1()
                     .min_h_0()
                     .px_2()
+                    .w_full()
+                    .min_w_0()
                     .overflow_hidden()
                     .when(self.rows.is_empty(), |d| {
                         d.child(ui::detail(cx).mt_8().text_center().child(empty))
@@ -917,5 +923,63 @@ mod tests {
         cx.simulate_keystrokes(window, "escape");
         cx.run_until_parked();
         cx.update(|cx| assert!(window.update(cx, |_, _, _| {}).is_err()));
+    }
+    #[gpui_kit::test]
+    fn long_rows_fit_hover_and_scroll_to_last_item(cx: &mut TestAppContext) {
+        use gpui_kit::{VisualTestContext, px};
+        let (win, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            app::init_test_runtime(cx);
+            let mut shelf = Shelf::default();
+            let config = Default::default();
+            let now = chrono::Utc::now();
+            for i in 1..=64 {
+                shelf.record(
+                    Content::Text(format!(
+                        "第 {i} 条\n第二行预览\n{}",
+                        "多行长文本".repeat(60)
+                    )),
+                    &config,
+                    now,
+                );
+            }
+            cx.set_global(Session {
+                shelf,
+                ..Default::default()
+            });
+            build(None, cx).unwrap()
+        });
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(win, cx);
+        visual.update(|w, cx| {
+            assert_eq!(view.read(cx).rows.len(), 64);
+            let _ = w.draw(cx);
+        });
+        assert!(visual.debug_bounds("clip-content-1").is_none());
+        let first = visual.debug_bounds("clip-content-64").expect("first row");
+        assert!(first.right() <= visual.update(|w, _| w.viewport_size().width) - px(60.));
+        let pos = first.center();
+        visual.simulate_mouse_move(pos, None, Default::default());
+        visual.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1200));
+        cx.run_until_parked();
+        visual.update(|w, cx| {
+            w.simulate_next_frame(cx);
+            let _ = w.draw(cx);
+        });
+        let tooltip = visual.debug_bounds("preview-text").expect("tooltip");
+        assert!(tooltip.size.height <= px(300.) && tooltip.size.height > px(36.));
+        cx.simulate_keystrokes(win, "up");
+        cx.run_until_parked();
+        visual.update(|w, cx| {
+            w.simulate_next_frame(cx);
+            let _ = w.draw(cx);
+            assert_eq!(view.read(cx).selected, Some(1));
+        });
+        assert!(visual.debug_bounds("clip-content-1").is_some());
     }
 }
