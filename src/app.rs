@@ -41,7 +41,8 @@ pub enum Event {
     Command(Command),
     Hotkey(u32),
     Captured(anyhow::Result<PreparedCapture>, CaptureMode),
-    Selection(CapturedDisplay, Rect, CaptureMode),
+    StartTask(CapturedDisplay, Rect, bool, u32),
+    Reselect(CaptureMode, u32, Rect),
     Pin(PreparedImage, Option<Bounds<Pixels>>),
     AnimatedPin(PreparedImage, crate::animation::Source),
     Edit(Arc<image::RgbaImage>),
@@ -70,6 +71,7 @@ pub struct PreparedCapture {
     frames: Vec<(CapturedDisplay, Arc<RenderImage>)>,
     initial: usize,
     cursor: ImagePoint,
+    selection: Option<Rect>,
 }
 impl PreparedCapture {
     fn at_cursor(displays: Vec<CapturedDisplay>, cursor: ImagePoint) -> anyhow::Result<Self> {
@@ -88,6 +90,7 @@ impl PreparedCapture {
             frames,
             initial,
             cursor,
+            selection: None,
         })
     }
 }
@@ -842,23 +845,15 @@ pub(crate) fn handle(event: Event, cx: &mut App) {
                 }
             }
         }
-        Event::Selection(display, rect, mode) => {
-            close_overlays(cx);
-            match mode {
-                CaptureMode::Screenshot => {
-                    let (x, y, w, h) =
-                        rect.pixel_bounds(display.image.width(), display.image.height());
-                    if w > 0 && h > 0 {
-                        let image = Arc::new(
-                            image::imageops::crop_imm(&*display.image, x, y, w, h).to_image(),
-                        );
-                        open_editor(image, cx);
-                    }
+        Event::StartTask(display, rect, gif, rate) => {
+            if cx.global::<Runtime>().capture_task.is_none() {
+                close_overlays(cx);
+                if let Err(error) = crate::task_toolbar::start(display, rect, gif, rate, cx) {
+                    status(cx, error.to_string());
                 }
-                CaptureMode::Gif => crate::editor::open_recording(display, rect, cx),
-                CaptureMode::Long => crate::editor::open_long_capture(display, rect, cx),
             }
         }
+        Event::Reselect(mode, id, rect) => capture_with_selection(mode, Some((id, rect)), cx),
         Event::Pin(image, placement) => {
             cx.activate(true);
             let duplicate = cx
@@ -955,6 +950,9 @@ pub(crate) fn handle(event: Event, cx: &mut App) {
     }
 }
 fn start_capture(mode: CaptureMode, cx: &mut App) {
+    capture_with_selection(mode, None, cx);
+}
+fn capture_with_selection(mode: CaptureMode, previous: Option<(u32, Rect)>, cx: &mut App) {
     if let Some(task) = cx.global::<Runtime>().capture_task {
         let _ = task.update(cx, |_, w, _| {
             if let Ok(raw) = raw(w) {
@@ -974,7 +972,8 @@ fn start_capture(mode: CaptureMode, cx: &mut App) {
             return;
         }
     };
-    let needs_settle = !cx.global::<Runtime>().trails.is_empty()
+    let needs_settle = previous.is_some()
+        || !cx.global::<Runtime>().trails.is_empty()
         || crate::ime_indicator::visible(cx)
         || crate::click_effects::active(cx);
     cx.global_mut::<Runtime>().capture_busy = true;
@@ -995,7 +994,18 @@ fn start_capture(mode: CaptureMode, cx: &mut App) {
                     elapsed_ms = captured_at.elapsed().as_millis(),
                     "desktop pixels captured"
                 );
-                PreparedCapture::at_cursor(displays, cursor)
+                let mut prepared = PreparedCapture::at_cursor(displays, cursor)?;
+                if let Some((id, rect)) = previous
+                    && let Some(index) = prepared.frames.iter().position(|(display, _)| {
+                        display.id == id
+                            && rect.right() <= display.map.pixel_width as f32
+                            && rect.bottom() <= display.map.pixel_height as f32
+                    })
+                {
+                    prepared.initial = index;
+                    prepared.selection = Some(rect);
+                }
+                Ok(prepared)
             });
             let _ = tx.send_blocking(Event::Captured(result, mode));
         });
@@ -1015,6 +1025,11 @@ fn open_capture_session(
         match Overlay::open_prepared(display, texture, mode, prepared.cursor, initial, cx) {
             Ok((window, overlay)) => {
                 cx.global_mut::<Runtime>().overlays.push(window);
+                if initial && let Some(rect) = prepared.selection {
+                    window.update(cx, |_, w, cx| {
+                        overlay.update(cx, |v, cx| v.restore_selection(rect, w, cx))
+                    })?;
+                }
                 surfaces.push(CaptureSurface {
                     id,
                     desktop,

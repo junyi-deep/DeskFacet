@@ -1,11 +1,11 @@
 //! Live capture controls attached to the selected desktop region.
 use crate::app::{self, Event, Runtime};
+use crate::overlay::CaptureMode;
 use crate::ui::{glyph, tipped};
 use gpui_kit::{
     component::{
         button::*,
         input::{Input, InputEvent, InputState},
-        menu::*,
         *,
     },
     prelude::*,
@@ -18,12 +18,58 @@ use snip_core::{
     recording::{RecordingControl, record_gif},
     stitch::{StitchError, Stitcher},
 };
-use snip_platform::CapturedDisplay;
+use snip_platform::{CapturedDisplay, ClipboardProvider, NativeClipboard};
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
+
+pub(crate) fn action_icon(name: &'static str, key: &'static str) -> Div {
+    div()
+        .relative()
+        .size(px(24.))
+        .child(
+            div()
+                .absolute()
+                .top(px(3.))
+                .left(px(3.))
+                .child(glyph(name, 15.)),
+        )
+        .child(
+            div()
+                .absolute()
+                .right_0()
+                .bottom_0()
+                .text_size(px(9.))
+                .line_height(px(9.))
+                .child(key),
+        )
+}
+
+pub fn start(
+    display: CapturedDisplay,
+    rect: Rect,
+    gif: bool,
+    rate: u32,
+    cx: &mut App,
+) -> anyhow::Result<()> {
+    let (handle, view) = build(display, rect, gif, cx)?;
+    handle.update(cx, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.rate = rate;
+            v.sync_rate(w, cx);
+            if v.capture_allowed {
+                if gif {
+                    v.start_recording(cx);
+                } else {
+                    v.monitor(false, cx);
+                }
+            }
+        })
+    })?;
+    Ok(())
+}
 
 pub fn open(
     display: CapturedDisplay,
@@ -109,11 +155,7 @@ fn build(
                     rate_input,
                     _rate_subscription: rate_subscription,
                     focus,
-                    rate: if gif {
-                        cx.global::<Runtime>().config.gif.fps
-                    } else {
-                        450
-                    },
+                    rate,
                     pixels_per_point: display.map.pixel_width as f32 / screen.width,
                     display,
                     rect,
@@ -125,7 +167,7 @@ fn build(
                     message: if gif {
                         "调整帧率后，点击播放键开始录制"
                     } else {
-                        "自动检测左右 / 上下滚动；请小幅、缓慢滚动"
+                        "点击开始后，在选区内缓慢滚动"
                     }
                     .into(),
                     path: None,
@@ -133,7 +175,7 @@ fn build(
                     preview: None,
                     stitch: None,
                     summary: None,
-                    finish_requested: false,
+                    pending: None,
                     busy: false,
                     auto: false,
                     watch: false,
@@ -181,10 +223,6 @@ fn build(
             ));
             v.message = "录制完成，可预览、复制或保存".into();
         }
-        if !gif && v.capture_allowed {
-            app::set_trails_visible(cx, false);
-            v.monitor(false, cx);
-        }
         cx.notify();
     });
     Ok((handle, view))
@@ -204,7 +242,7 @@ fn capture_frame(
 }
 
 fn toolbar_placement(selected: Rect, screen: Rect, gif: bool) -> Rect {
-    let width = if gif { 380. } else { 628. };
+    let width = if gif { 454. } else { 512. };
     place_toolbar(
         selected,
         screen,
@@ -217,6 +255,12 @@ fn toolbar_placement(selected: Rect, screen: Rect, gif: bool) -> Rect {
             108.
         },
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LongFinish {
+    Edit,
+    Copy,
 }
 
 struct TaskToolbar {
@@ -238,7 +282,7 @@ struct TaskToolbar {
     preview: Option<AnyWindowHandle>,
     stitch: Option<Stitcher>,
     summary: Option<(u32, u32, usize)>,
-    finish_requested: bool,
+    pending: Option<LongFinish>,
     busy: bool,
     auto: bool,
     watch: bool,
@@ -268,16 +312,116 @@ fn restore_trails(cx: &mut App) {
     }
 }
 impl TaskToolbar {
-    fn finish_long_capture(&mut self, cx: &mut Context<Self>) {
+    fn action(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        match key {
+            "escape" => self.close(cx),
+            "l" => self.switch_mode(CaptureMode::Long, w, cx),
+            "g" => self.switch_mode(CaptureMode::Gif, w, cx),
+            "s" => self.switch_mode(CaptureMode::Screenshot, w, cx),
+            "1" if self.gif => self.start_recording(cx),
+            "2" if self.gif && self.recording => self
+                .control
+                .pause(!self.control.paused.load(Ordering::Relaxed)),
+            "3" if self.gif && self.recording => {
+                self.control.finish();
+                self.message = "正在完成编码…".into();
+            }
+            "4" if self.gif && !self.locked() => self.preview_gif(cx),
+            "5" if self.gif && !self.locked() => self.save_gif(cx),
+            "6" if self.gif => self.copy_gif(w, cx),
+            "1" if !self.gif => self.monitor(false, cx),
+            "2" if !self.gif => self.monitor(true, cx),
+            "3" if !self.gif && !self.locked() => self.sample(cx),
+            "4" if !self.gif => self.finish_long_capture(LongFinish::Edit, cx),
+            "5" if !self.gif => self.finish_long_capture(LongFinish::Copy, cx),
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+    fn locked(&self) -> bool {
+        self.recording || self.copying || self.pending.is_some()
+    }
+    fn switch_mode(&mut self, mode: CaptureMode, _: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() || self.mode() == mode {
+            return;
+        }
+        self.close(cx);
+        app::send(cx, Event::Reselect(mode, self.display.id, self.rect));
+    }
+    fn mode(&self) -> CaptureMode {
+        if self.gif {
+            CaptureMode::Gif
+        } else {
+            CaptureMode::Long
+        }
+    }
+    fn copy_complete(&mut self, result: &anyhow::Result<()>, cx: &mut Context<Self>) {
+        self.copying = false;
+        match result {
+            Ok(()) => self.close(cx),
+            Err(e) => {
+                self.message = format!("复制失败：{e}");
+                cx.notify();
+            }
+        }
+    }
+    fn finish_long_capture(&mut self, finish: LongFinish, cx: &mut Context<Self>) {
+        if self.locked() || self.cancel.cancelled() || (self.summary.is_none() && !self.busy) {
+            return;
+        }
+        // Include the last scroll even when Copy arrives between timer ticks.
+        // A paused capture, however, must copy exactly the accumulated image.
+        let final_frame = self.watch || self.auto || finish == LongFinish::Edit;
         self.watch = false;
         self.auto = false;
         self.generation += 1;
-        self.finish_requested = true;
-        self.message = "正在采集最后一帧…".into();
-        if !self.busy {
-            self.sample(cx);
+        self.pending = Some(finish);
+        if self.busy || final_frame {
+            self.message = "正在采集最后一帧…".into();
+            if !self.busy {
+                self.sample(cx);
+            }
+        } else {
+            self.complete_long_capture(cx);
         }
         cx.notify();
+    }
+    fn complete_long_capture(&mut self, cx: &mut Context<Self>) {
+        if self.cancel.cancelled() {
+            return;
+        }
+        match self.pending.take() {
+            Some(LongFinish::Edit) => self.export_long_capture(cx),
+            Some(LongFinish::Copy) => {
+                self.copy_long(cx, |image| NativeClipboard.write_image(image))
+            }
+            None => {}
+        }
+    }
+    fn copy_long(
+        &mut self,
+        cx: &mut Context<Self>,
+        write: impl FnOnce(&RgbaImage) -> anyhow::Result<()> + Send + 'static,
+    ) {
+        let Some(stitch) = self.stitch.take() else {
+            return;
+        };
+        self.copying = true;
+        self.message = "正在复制长截图…".into();
+        cx.notify();
+        let worker = cx.background_executor().spawn(async move {
+            let result = write(&stitch.image);
+            (stitch, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (stitch, result) = worker.await;
+            let _ = this.update(cx, |v, cx| {
+                v.stitch = Some(stitch);
+                v.copy_complete(&result, cx);
+            });
+        })
+        .detach();
     }
     fn export_long_capture(&mut self, cx: &mut Context<Self>) {
         if self.stitch.as_ref().is_none_or(|s| s.frames < 2) {
@@ -347,12 +491,7 @@ impl TaskToolbar {
         cx.spawn(async move |this, cx| {
             let result = smol::unblock(move || clipboard.write(&path)).await;
             let _ = this.update(cx, |v, cx| {
-                v.copying = false;
-                v.message = match &result {
-                    Ok(()) => "已复制 GIF 动图".into(),
-                    Err(e) => format!("复制失败：{e}"),
-                };
-                cx.notify();
+                v.copy_complete(&result, cx);
             });
             // CF_HDROP references the recording on disk. Keep it alive after
             // closing the toolbar until another item replaces the clipboard.
@@ -382,6 +521,8 @@ impl TaskToolbar {
         );
         cx.spawn(async move |this, cx| {
             let _keep_temporary = temporary;
+            // The full-screen selection overlay is parked at the end of the UI turn.
+            smol::Timer::after(Duration::from_millis(90)).await;
             let Ok(Ok(Some(mut path))) = picker.await else {
                 return;
             };
@@ -461,6 +602,7 @@ impl TaskToolbar {
             .recordings
             .push(self.control.clone());
         self.recording = true;
+        self.message = "准备录制…".into();
         self.path = None;
         app::set_trails_visible(cx, false);
         app::refresh_tray(cx);
@@ -482,6 +624,8 @@ impl TaskToolbar {
         .detach();
         cx.spawn(async move |this, cx| {
             let _keep_temporary = temporary;
+            // The full-screen selection overlay is parked at the end of the UI turn.
+            smol::Timer::after(Duration::from_millis(90)).await;
             for remaining in (1..=config.gif.countdown).rev() {
                 if control.stop.load(Ordering::Relaxed) {
                     break;
@@ -520,7 +664,7 @@ impl TaskToolbar {
                 let _ = tx.send(Err(error.into())).await;
             } else {
                 let _ = this.update(cx, |v, cx| {
-                    v.message = "录制中；控制栏不会进入画面".into();
+                    v.message = "控制栏不会进入录制画面".into();
                     cx.notify();
                 });
                 let show_cursor = config.gif.show_cursor;
@@ -568,7 +712,7 @@ impl TaskToolbar {
         cx.notify();
     }
     fn sample(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.capture_allowed || self.cancel.cancelled() {
+        if self.busy || self.copying || !self.capture_allowed || self.cancel.cancelled() {
             return;
         }
         self.busy = true;
@@ -642,10 +786,7 @@ impl TaskToolbar {
                         v.message = e.to_string();
                     }
                 }
-                if v.finish_requested {
-                    v.finish_requested = false;
-                    v.export_long_capture(cx);
-                }
+                v.complete_long_capture(cx);
                 cx.notify();
             });
         })
@@ -653,6 +794,10 @@ impl TaskToolbar {
         cx.notify();
     }
     fn monitor(&mut self, automatic: bool, cx: &mut Context<Self>) {
+        if self.locked() || !self.capture_allowed || self.cancel.cancelled() {
+            return;
+        }
+        app::set_trails_visible(cx, false);
         let active = if automatic { self.auto } else { self.watch };
         self.generation += 1;
         self.auto = false;
@@ -667,9 +812,17 @@ impl TaskToolbar {
         } else {
             self.watch = true;
         }
+        self.message = if automatic {
+            "正在自动向下滚动"
+        } else {
+            "正在检测滚动，请在选区内缓慢滚动"
+        }
+        .into();
+        cx.notify();
         self.empty_frames = 0;
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
+            smol::Timer::after(Duration::from_millis(90)).await;
             let started = Instant::now();
             for _ in 0..600 {
                 let active = this
@@ -781,50 +934,11 @@ impl Render for TaskToolbar {
             ("长截图", "等待采集".into())
         };
         let mut controls = div().h_flex().items_center().gap_1().flex_wrap();
-        let display = self.display.clone();
-        let rect = self.rect;
-        let handle = self.handle;
-        let mode_tip = "切换截图模式或重新框选";
-        controls = controls.child(tipped(
-            "mode-tip",
-            mode_tip,
-            Button::new("session-mode")
-                .accessibility_label(mode_tip)
-                .small()
-                .label(if self.gif { "GIF" } else { "长截图" })
-                .disabled(self.recording)
-                .dropdown_menu(move |menu, _, _| {
-                    let other = display.clone();
-                    let gif_display = display.clone();
-                    menu.item(PopupMenuItem::new("长截图 [L]").on_click(move |_, _, cx| {
-                        app::send(cx, Event::CloseTask(handle));
-                        app::send(
-                            cx,
-                            Event::Selection(
-                                other.clone(),
-                                rect,
-                                crate::overlay::CaptureMode::Long,
-                            ),
-                        );
-                    }))
-                    .item(
-                        PopupMenuItem::new("录制 GIF [G]").on_click(move |_, _, cx| {
-                            app::send(cx, Event::CloseTask(handle));
-                            app::send(
-                                cx,
-                                Event::Selection(
-                                    gif_display.clone(),
-                                    rect,
-                                    crate::overlay::CaptureMode::Gif,
-                                ),
-                            );
-                        }),
-                    )
-                    .item(PopupMenuItem::new("重新截图").on_click(move |_, _, cx| {
-                        app::send(cx, Event::CloseTask(handle));
-                        app::command(cx, app::Command::Capture);
-                    }))
-                }),
+        controls = controls.child(crate::overlay::mode_buttons(
+            self.mode(),
+            self.locked(),
+            cx,
+            Self::switch_mode,
         ));
         let less = if self.gif {
             "降低帧率"
@@ -891,166 +1005,110 @@ impl Render for TaskToolbar {
                     })),
             ));
         controls = controls.child(adjust);
+        let locked = self.locked();
+        let can_copy = if self.gif {
+            self.path.is_some()
+        } else {
+            self.summary.is_some() || self.busy
+        };
+        let copy = match (self.gif, cfg!(target_os = "macos")) {
+            (true, true) => "复制 GIF 并关闭 (6 / ⌘C / Ctrl+C)",
+            (true, false) => "复制 GIF 并关闭 (6 / Ctrl+C)",
+            (false, true) => "复制长截图并关闭 (5 / ⌘C / Ctrl+C)",
+            (false, false) => "复制长截图并关闭 (5 / Ctrl+C)",
+        };
+        let action = |key: &'static str,
+                      icon: &'static str,
+                      label: &'static str,
+                      primary: bool,
+                      disabled: bool| {
+            tipped(
+                label,
+                label,
+                Button::new(key)
+                    .with_size(px(28.))
+                    .tab_stop(true)
+                    .when(primary, |b| b.primary())
+                    .child(action_icon(icon, key))
+                    .accessibility_label(label)
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.focus.focus(w, cx);
+                        v.action(key, w, cx);
+                    })),
+            )
+        };
+        controls = controls.child(crate::ui::divider(cx));
         if self.gif {
             let paused = self.recording && self.control.paused.load(Ordering::Relaxed);
-            let pause = if paused {
-                "继续录制 (2)"
-            } else {
-                "暂停录制 (2)"
-            };
-            let start = if self.path.is_some() {
-                "重新录制 (1)"
-            } else {
-                "开始录制 (1)"
-            };
-            controls = controls
-                .child(crate::ui::divider(cx))
-                .child(tipped(
-                    "start-tip",
-                    start,
-                    Button::new("record-start")
-                        .with_size(px(26.))
-                        .when(self.path.is_none(), |b| b.primary())
-                        .icon(glyph(
-                            if self.path.is_some() {
-                                "refresh-cw"
-                            } else {
-                                "play"
-                            },
-                            16.,
-                        ))
-                        .accessibility_label(start)
-                        .disabled(self.recording || self.copying || !self.capture_allowed)
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            v.focus.focus(w, cx);
-                            v.start_recording(cx);
-                        })),
-                ))
-                .when(self.path.is_none(), |controls| {
-                    controls
-                        .child(tipped(
-                            "pause-tip",
-                            pause,
-                            Button::new("record-pause")
-                                .with_size(px(26.))
-                                .icon(glyph(if paused { "play" } else { "pause" }, 16.))
-                                .accessibility_label(pause)
-                                .disabled(!self.recording)
-                                .on_click(cx.listener(|v, _, _, cx| {
-                                    v.control.pause(!v.control.paused.load(Ordering::Relaxed));
-                                    cx.notify();
-                                })),
-                        ))
-                        .child(tipped(
-                            "stop-tip",
-                            "停止录制 (3)",
-                            Button::new("record-stop")
-                                .with_size(px(26.))
-                                .icon(glyph("square", 15.))
-                                .accessibility_label("停止录制 (3)")
-                                .disabled(!self.recording)
-                                .on_click(cx.listener(|v, _, _, cx| {
-                                    v.control.finish();
-                                    v.message = "正在完成编码…".into();
-                                    cx.notify();
-                                })),
-                        ))
-                });
             if self.path.is_some() {
-                let preview = if self.preview.is_some() {
-                    "关闭预览 (4)"
-                } else {
-                    "预览 GIF (4)"
-                };
-                let copy = if cfg!(target_os = "macos") {
-                    "复制 GIF (⌘C / Ctrl+C)"
-                } else {
-                    "复制 GIF (Ctrl+C)"
-                };
                 controls = controls
-                    .child(crate::ui::divider(cx))
-                    .child(tipped(
-                        "preview-tip",
-                        preview,
-                        Button::new("record-preview")
-                            .with_size(px(26.))
-                            .icon(glyph(
-                                if self.preview.is_some() {
-                                    "eye-off"
-                                } else {
-                                    "eye"
-                                },
-                                16.,
-                            ))
-                            .accessibility_label(preview)
-                            .on_click(cx.listener(|v, _, _, cx| v.preview_gif(cx))),
+                    .child(action(
+                        "1",
+                        "refresh-cw",
+                        "重新录制 (1)",
+                        false,
+                        locked || !self.capture_allowed,
                     ))
-                    .child(tipped(
-                        "copy-tip",
-                        copy,
-                        Button::new("record-copy")
-                            .with_size(px(26.))
-                            .primary()
-                            .icon(glyph("copy", 16.))
-                            .accessibility_label(copy)
-                            .disabled(self.copying)
-                            .on_click(cx.listener(|v, _, w, cx| v.copy_gif(w, cx))),
+                    .child(if self.preview.is_some() {
+                        action("4", "eye-off", "关闭预览 (4)", false, locked)
+                    } else {
+                        action("4", "eye", "预览 GIF (4)", false, locked)
+                    })
+                    .child(action("5", "save", "保存 GIF (5)", false, locked))
+                    .child(action("6", "copy", copy, true, locked));
+            } else {
+                controls = controls
+                    .child(action(
+                        "1",
+                        "play",
+                        "开始录制 (1)",
+                        !self.recording,
+                        locked || !self.capture_allowed,
                     ))
-                    .child(tipped(
-                        "save-tip",
-                        "保存 GIF (5)",
-                        Button::new("record-save")
-                            .with_size(px(26.))
-                            .icon(glyph("save", 16.))
-                            .accessibility_label("保存 GIF (5)")
-                            .on_click(cx.listener(|v, _, _, cx| v.save_gif(cx))),
+                    .child(if paused {
+                        action("2", "play", "继续录制 (2)", true, false)
+                    } else {
+                        action("2", "pause", "暂停录制 (2)", false, !self.recording)
+                    })
+                    .child(action(
+                        "3",
+                        "square",
+                        "停止录制 (3)",
+                        false,
+                        !self.recording,
                     ));
             }
         } else {
+            let unavailable = locked || !self.capture_allowed;
             controls = controls
-                .child(
-                    Button::new("scroll-monitor")
-                        .small()
-                        .primary()
-                        .label(if self.watch {
-                            "暂停检测 [1]"
-                        } else {
-                            "继续检测 [1]"
-                        })
-                        .disabled(!self.capture_allowed)
-                        .on_click(cx.listener(|v, _, _, cx| v.monitor(false, cx))),
-                )
-                .child(
-                    Button::new("scroll-auto")
-                        .small()
-                        .label(if self.auto {
-                            "停止自动滚动 [2]"
-                        } else {
-                            "自动向下滚动 [2]"
-                        })
-                        .disabled(!self.capture_allowed)
-                        .on_click(cx.listener(|v, _, _, cx| v.monitor(true, cx))),
-                )
-                .child(
-                    Button::new("scroll-sample")
-                        .small()
-                        .label("采一帧 [3]")
-                        .disabled(self.busy || !self.capture_allowed)
-                        .on_click(cx.listener(|v, _, _, cx| v.sample(cx))),
-                )
-                .child(
-                    Button::new("scroll-finish")
-                        .small()
-                        .label(if self.finish_requested {
-                            "完成中…"
-                        } else {
-                            "完成 / 编辑 [4]"
-                        })
-                        .disabled(self.summary.is_none() || self.finish_requested)
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.finish_long_capture(cx);
-                        })),
-                );
+                .child(if self.watch {
+                    action("1", "pause", "暂停检测 (1)", true, unavailable)
+                } else if self.summary.is_some() {
+                    action("1", "play", "继续检测 (1)", true, unavailable)
+                } else {
+                    action("1", "play", "开始长截图 (1)", true, unavailable)
+                })
+                .child(if self.auto {
+                    action("2", "square", "停止自动滚动 (2)", true, unavailable)
+                } else {
+                    action("2", "chevrons-down", "自动向下滚动 (2)", false, unavailable)
+                })
+                .child(action(
+                    "3",
+                    "camera",
+                    "采一帧 (3)",
+                    false,
+                    self.busy || unavailable,
+                ))
+                .child(action(
+                    "4",
+                    "pencil",
+                    "完成并编辑 (4)",
+                    false,
+                    self.summary.is_none() || unavailable,
+                ))
+                .child(action("5", "copy", copy, false, !can_copy || locked));
         }
         let close = if self.recording {
             "取消录制 (Esc)"
@@ -1070,10 +1128,9 @@ impl Render for TaskToolbar {
         crate::ui::panel(cx)
             .id("capture-controls")
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+            .capture_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
                 let key = &e.keystroke;
-                if v.gif
-                    && v.path.is_some()
+                if can_copy
                     && !e.is_held
                     && key.key == "c"
                     && (key.modifiers.control
@@ -1082,7 +1139,7 @@ impl Render for TaskToolbar {
                     && !key.modifiers.shift
                     && !v.rate_input.read(cx).focus_handle(cx).is_focused(w)
                 {
-                    v.copy_gif(w, cx);
+                    v.action(if v.gif { "6" } else { "5" }, w, cx);
                     w.prevent_default();
                     cx.stop_propagation();
                     return;
@@ -1104,35 +1161,8 @@ impl Render for TaskToolbar {
                 {
                     return;
                 }
-                match e.keystroke.key.as_str() {
-                    "l" | "g" if !v.recording => {
-                        app::send(cx, Event::CloseTask(v.handle));
-                        app::send(
-                            cx,
-                            Event::Selection(
-                                v.display.clone(),
-                                v.rect,
-                                if e.keystroke.key == "l" {
-                                    crate::overlay::CaptureMode::Long
-                                } else {
-                                    crate::overlay::CaptureMode::Gif
-                                },
-                            ),
-                        );
-                    }
-                    "escape" => v.close(cx),
-                    "1" if v.gif => v.start_recording(cx),
-                    "2" if v.gif && v.recording => {
-                        v.control.pause(!v.control.paused.load(Ordering::Relaxed))
-                    }
-                    "3" if v.gif && v.recording => v.control.finish(),
-                    "4" if v.gif && !v.recording => v.preview_gif(cx),
-                    "5" if v.gif && !v.recording => v.save_gif(cx),
-                    "1" if !v.gif => v.monitor(false, cx),
-                    "2" if !v.gif => v.monitor(true, cx),
-                    "3" if !v.gif => v.sample(cx),
-                    "4" if !v.gif => v.finish_long_capture(cx),
-                    _ => return,
+                if !v.action(&e.keystroke.key, w, cx) {
+                    return;
                 }
                 cx.stop_propagation();
                 cx.notify();
@@ -1474,51 +1504,12 @@ mod tests {
 
     #[gpui_kit::test]
     fn gif_shortcuts_pause_and_stop_without_saving(cx: &mut gpui_kit::TestAppContext) {
-        cx.update(gpui_kit::init);
-        cx.update(crate::window_pool::init);
-        let (tx, rx) = async_channel::bounded(8);
-        cx.set_global(crate::app::Runtime {
-            recordings: vec![],
-            config: snip_core::config::Config::default(),
-            status: String::new(),
-            tx,
-            pins: Default::default(),
-            next_pin: 1,
-            overlays: vec![],
-            capture_busy: false,
-            permission_prompt: false,
-            settings: None,
-            hotkeys: None,
-            tray: None,
-            trails: vec![],
-            annotation_toolbar: None,
-            capture_task: None,
-        });
-        let (handle, view) = cx.update(|cx| {
-            super::build(
-                snip_platform::CapturedDisplay {
-                    id: 1,
-                    image: std::sync::Arc::new(image::RgbaImage::new(800, 600)),
-                    map: snip_core::geometry::DisplayMap {
-                        desktop: Rect::new(0., 0., 800., 600.),
-                        pixel_width: 800,
-                        pixel_height: 600,
-                    },
-                    windows: vec![],
-                },
-                Rect::new(20., 20., 200., 100.),
-                true,
-                cx,
-            )
-            .unwrap()
-        });
+        let (handle, view, rx) = fixture(cx, true);
         cx.update(|cx| {
             handle
                 .update(cx, |_, w, cx| {
                     view.update(cx, |v, cx| {
                         v.recording = true;
-                        // Clicking Start after editing FPS leaves the input's
-                        // focus handle active even though it becomes readonly.
                         v.rate_input.update(cx, |i, cx| i.focus(w, cx));
                     });
                     let _ = w.draw(cx);
@@ -1540,6 +1531,47 @@ mod tests {
             assert!(v.control.stop.load(std::sync::atomic::Ordering::Relaxed));
             assert!(v.path.is_none());
         });
+        verify_copy_failure(cx, handle, &view);
+        cx.update(|cx| view.update(cx, |v, cx| v.copy_complete(&Ok(()), cx)));
+        assert!(matches!(rx.try_recv(),Ok(crate::app::Event::CloseTask(h)) if h==handle));
+        assert!(rx.try_recv().is_err());
+    }
+
+    fn fixture(
+        cx: &mut gpui_kit::TestAppContext,
+        gif: bool,
+    ) -> (
+        gpui_kit::AnyWindowHandle,
+        gpui_kit::Entity<super::TaskToolbar>,
+        async_channel::Receiver<crate::app::Event>,
+    ) {
+        cx.update(gpui_kit::init);
+        let rx = cx.update(crate::app::init_test_runtime);
+        let (handle, view) = cx.update(|cx| {
+            super::build(
+                snip_platform::CapturedDisplay {
+                    id: 1,
+                    image: std::sync::Arc::new(image::RgbaImage::new(800, 600)),
+                    map: snip_core::geometry::DisplayMap {
+                        desktop: Rect::new(0., 0., 800., 600.),
+                        pixel_width: 800,
+                        pixel_height: 600,
+                    },
+                    windows: vec![],
+                },
+                Rect::new(20., 20., 200., 100.),
+                gif,
+                cx,
+            )
+            .unwrap()
+        });
+        (handle, view, rx)
+    }
+    fn verify_copy_failure(
+        cx: &mut gpui_kit::TestAppContext,
+        handle: gpui_kit::AnyWindowHandle,
+        view: &gpui_kit::Entity<super::TaskToolbar>,
+    ) {
         // The GPUI test window has no native clipboard owner. A copy must
         // reach that error path and leave the recording available to retry.
         cx.update(|cx| {
@@ -1568,9 +1600,58 @@ mod tests {
         assert_copy(cx, "ctrl-c");
         #[cfg(target_os = "macos")]
         assert_copy(cx, "cmd-c");
+    }
+
+    #[gpui_kit::test]
+    fn long_capture_is_idle_and_copy_waits_for_inflight_frame(cx: &mut gpui_kit::TestAppContext) {
+        let (handle, view, rx) = fixture(cx, false);
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |v, cx| {
+                        assert!(!v.watch && !v.auto && !v.busy && v.stitch.is_none());
+                        v.watch = true;
+                        v.busy = true;
+                        cx.notify();
+                    });
+                    let _ = w.draw(cx);
+                })
+                .unwrap();
+        });
+        cx.simulate_keystrokes(handle, "ctrl-c");
         cx.update(|cx| {
             view.update(cx, |v, cx| {
-                v.gif = false;
+                assert!(v.pending == Some(super::LongFinish::Copy) && !v.watch && !v.auto);
+                assert!(rx.try_recv().is_err());
+                v.busy = false;
+                v.pending = None;
+                v.stitch = Some(
+                    snip_core::stitch::Stitcher::new(image::RgbaImage::new(4, 8), 4096).unwrap(),
+                );
+                v.copy_long(cx, |_| anyhow::bail!("clipboard busy"));
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            view.update(cx, |v, cx| {
+                assert!(v.message.contains("clipboard busy"));
+                assert_eq!(v.stitch.as_ref().unwrap().image.dimensions(), (4, 8));
+                assert!(rx.try_recv().is_err());
+                v.copy_long(cx, |image| {
+                    assert_eq!(image.dimensions(), (4, 8));
+                    Ok(())
+                });
+            })
+        });
+        cx.run_until_parked();
+        assert!(matches!(rx.try_recv(),Ok(crate::app::Event::CloseTask(h)) if h==handle));
+    }
+
+    #[gpui_kit::test]
+    fn long_capture_export_requires_a_join(cx: &mut gpui_kit::TestAppContext) {
+        let (_, view, rx) = fixture(cx, false);
+        cx.update(|cx| {
+            view.update(cx, |v, cx| {
                 v.stitch = Some(
                     snip_core::stitch::Stitcher::new(image::RgbaImage::new(4, 4), 4096).unwrap(),
                 );

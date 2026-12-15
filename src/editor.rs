@@ -1,5 +1,6 @@
 use crate::app::{self, Event, Runtime};
 use crate::ocr_text;
+use crate::overlay::CaptureMode;
 use crate::ui as design;
 use gpui_kit::{
     component::{
@@ -21,7 +22,7 @@ use snip_core::{
     ocr::{Cancellation, OcrResult},
     ocr_config::OcrConfig,
 };
-use snip_platform::{CapturedDisplay, ClipboardProvider};
+use snip_platform::ClipboardProvider;
 use std::{path::Path, sync::Arc};
 
 fn load_watermark_image(path: &Path) -> anyhow::Result<Arc<RgbaImage>> {
@@ -222,7 +223,6 @@ pub struct EditorView {
     next_number: u32,
     size_input: Entity<InputState>,
     _size_subscription: Subscription,
-    capture_context: Option<(CapturedDisplay, Rect)>,
     text_index: Option<usize>,
     text_tool: Tool,
     watermark: snip_core::annotation::WatermarkStyle,
@@ -392,7 +392,6 @@ impl EditorView {
             toolbar_drag: None,
             size_input,
             _size_subscription: size_subscription,
-            capture_context: None,
             next_number,
             doc,
             transform,
@@ -583,20 +582,12 @@ impl EditorView {
             "w" if !modifier => self.choose_tool(Tool::Watermark, w, cx),
             "p" if !modifier => self.export(2, cx),
             "enter" if self.tool == Tool::Polyline => self.finish_path(cx),
-            "l" | "g" if self.capture_context.is_some() => {
-                let (display, rect) = self.capture_context.clone().unwrap();
-                app::send(
-                    cx,
-                    Event::Selection(
-                        display,
-                        rect,
-                        if e.keystroke.key == "l" {
-                            crate::overlay::CaptureMode::Long
-                        } else {
-                            crate::overlay::CaptureMode::Gif
-                        },
-                    ),
-                );
+            "l" | "g" if !modifier && matches!(self.host, EditorHost::Capture) => {
+                cx.emit(if e.keystroke.key == "l" {
+                    CaptureMode::Long
+                } else {
+                    CaptureMode::Gif
+                });
             }
             "escape" => self.cancel(cx),
             "space" if matches!(self.host, EditorHost::Pin(_)) => self.export(3, cx),
@@ -621,9 +612,6 @@ impl EditorView {
             }
             _ => {}
         }
-    }
-    pub fn set_capture_context(&mut self, display: CapturedDisplay, rect: Rect) {
-        self.capture_context = Some((display, rect));
     }
     fn display_size(&self) -> f32 {
         if self.option_tool().is_typographic() {
@@ -2241,8 +2229,13 @@ impl EditorView {
                             .icon(Icon::default().path("icons/grip-vertical.svg")),
                     ),
             );
-        if let Some((display, rect)) = self.capture_context.clone() {
-            strip = strip.child(capture_mode_button(display, rect));
+        if matches!(self.host, EditorHost::Capture) {
+            strip = strip.child(crate::overlay::mode_buttons(
+                CaptureMode::Screenshot,
+                false,
+                cx,
+                |_, mode, _, cx| cx.emit(mode),
+            ));
             strip = strip.child(design::divider(cx));
         }
         let modes = cx
@@ -3417,42 +3410,7 @@ fn text_width(text: &str, font: f32) -> f32 {
         * font
 }
 
-#[inline(never)]
-fn capture_mode_button(display: CapturedDisplay, rect: Rect) -> AnyElement {
-    Button::new("capture-mode")
-        .small()
-        .flex_shrink_0()
-        .icon(Icon::default().path("icons/frame.svg"))
-        .accessibility_label("切换截图模式")
-        .tooltip("切换截图模式")
-        .dropdown_menu(move |menu, _, _| {
-            let long_display = display.clone();
-            let gif_display = display.clone();
-            menu.item(PopupMenuItem::new("长截图 [L]").on_click(move |_, _, cx| {
-                app::send(
-                    cx,
-                    Event::Selection(
-                        long_display.clone(),
-                        rect,
-                        crate::overlay::CaptureMode::Long,
-                    ),
-                )
-            }))
-            .item(
-                PopupMenuItem::new("录制 GIF [G]").on_click(move |_, _, cx| {
-                    app::send(
-                        cx,
-                        Event::Selection(
-                            gif_display.clone(),
-                            rect,
-                            crate::overlay::CaptureMode::Gif,
-                        ),
-                    )
-                }),
-            )
-        })
-        .into_any_element()
-}
+impl EventEmitter<CaptureMode> for EditorView {}
 
 #[inline(never)]
 fn arrow_style_button(current: ArrowStyle, editor: WeakEntity<EditorView>, cx: &App) -> AnyElement {
@@ -3657,16 +3615,6 @@ pub fn render_document(
         _ => image,
     };
     Ok((doc, Arc::new(image)))
-}
-pub fn open_recording(display: CapturedDisplay, rect: Rect, cx: &mut App) {
-    if let Err(e) = crate::task_toolbar::open(display, rect, true, cx) {
-        app::status(cx, e.to_string());
-    }
-}
-pub fn open_long_capture(display: CapturedDisplay, rect: Rect, cx: &mut App) {
-    if let Err(e) = crate::task_toolbar::open(display, rect, false, cx) {
-        app::status(cx, e.to_string());
-    }
 }
 pub struct FloatingToolbar {
     focus: FocusHandle,

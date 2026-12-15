@@ -4,22 +4,74 @@ use crate::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    component::{button::*, *},
+    component::{
+        button::*,
+        input::{Input, InputState},
+        *,
+    },
     *,
 };
 use snip_core::geometry::{Point as ImagePoint, Rect, SelectionHandle, resize_selection, snap_at};
 use snip_platform::CapturedDisplay;
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureMode {
     Screenshot,
     Long,
     Gif,
 }
+
+pub(crate) fn mode_buttons<V: 'static>(
+    current: CaptureMode,
+    locked: bool,
+    cx: &Context<V>,
+    select: impl Fn(&mut V, CaptureMode, &mut Window, &mut Context<V>) + Copy + 'static,
+) -> Div {
+    use CaptureMode::*;
+    let mut group = div().h_flex().gap(px(2.)).flex_shrink_0();
+    for (i, (mode, icon, label)) in [
+        (Screenshot, "frame", "截图标注 (S)"),
+        (Gif, "video", "录制 GIF (G)"),
+        (Long, "gallery-vertical-end", "长截图 (L)"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let active = current == mode;
+        let tip = if active {
+            format!("当前模式 · {label}")
+        } else if locked {
+            "请先停止录制或等待复制完成".into()
+        } else {
+            label.to_owned()
+        };
+        group = group.child(design::tipped(
+            ("mode-tip", i),
+            tip,
+            Button::new(("capture-mode", i))
+                .with_size(px(28.))
+                .tab_stop(true)
+                .when(active, |b| b.primary())
+                .when(!active, |b| b.ghost())
+                .selected(active)
+                .disabled(locked && !active)
+                .accessibility_label(label)
+                .icon(design::glyph(icon, 16.))
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    if !active && !locked {
+                        select(v, mode, w, cx);
+                    }
+                })),
+        ));
+    }
+    group
+}
+
 pub struct Overlay {
     display: CapturedDisplay,
     active: bool,
     texture: std::sync::Arc<RenderImage>,
     mode: CaptureMode,
+    rates: [Option<Entity<InputState>>; 2],
     anchor: Option<ImagePoint>,
     moving: Option<(ImagePoint, Rect)>,
     selection: Option<Rect>,
@@ -88,6 +140,7 @@ impl Overlay {
                     display,
                     active,
                     mode,
+                    rates: Default::default(),
                     anchor: None,
                     moving: None,
                     selection: None,
@@ -262,6 +315,41 @@ impl Overlay {
     pub(crate) fn display_id(&self) -> u32 {
         self.display.id
     }
+    fn editing(&self) -> bool {
+        self.mode == CaptureMode::Screenshot && self.editor.is_some()
+    }
+    pub(crate) fn restore_selection(&mut self, r: Rect, w: &mut Window, cx: &mut Context<Self>) {
+        self.selection = Some(r);
+        if self.mode == CaptureMode::Screenshot {
+            self.begin_edit(w, cx);
+        }
+        cx.notify();
+    }
+    fn change_mode(&mut self, mode: CaptureMode, w: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == mode || self.resizing.is_some() {
+            return;
+        }
+        self.mode = mode;
+        if mode == CaptureMode::Screenshot {
+            if self.editor.is_some() && self.editing_rect != self.selection {
+                self.apply_resized_selection(w, cx);
+            }
+            self.begin_edit(w, cx);
+            if let Some(editor) = &self.editor {
+                cx.set_global(crate::editor::ActiveCaptureEditor(editor.downgrade()));
+                editor.update(cx, |v, cx| v.focus_canvas(w, cx));
+            }
+        } else {
+            if cx
+                .try_global::<crate::editor::ActiveCaptureEditor>()
+                .is_some()
+            {
+                cx.remove_global::<crate::editor::ActiveCaptureEditor>();
+            }
+            self.focus.focus(w, cx);
+        }
+        cx.notify();
+    }
     fn begin_edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.editor.is_some() {
             return;
@@ -306,7 +394,10 @@ impl Overlay {
         }));
         if let Some(editor) = &self.editor {
             cx.set_global(crate::editor::ActiveCaptureEditor(editor.downgrade()));
-            editor.update(cx, |v, _| v.set_capture_context(self.display.clone(), r));
+            cx.subscribe_in(editor, w, |v, _, mode: &CaptureMode, w, cx| {
+                v.change_mode(*mode, w, cx);
+            })
+            .detach();
         }
         cx.notify();
     }
@@ -321,7 +412,9 @@ impl Overlay {
         }
         let r = Rect::new(x as f32, y as f32, width as f32, height as f32);
         self.selection = Some(r);
-        if let Some(editor) = &self.editor {
+        if self.mode == CaptureMode::Screenshot
+            && let Some(editor) = &self.editor
+        {
             let old = self.editing_rect.unwrap_or(r);
             let (old_x, old_y, _, _) =
                 old.pixel_bounds(self.display.image.width(), self.display.image.height());
@@ -335,7 +428,6 @@ impl Overlay {
                 size(px(r.width * sx), px(r.height * sy)),
             );
             editor.update(cx, |v, cx| {
-                v.set_capture_context(self.display.clone(), r);
                 v.reframe_capture(
                     image,
                     old_x as f32 - x as f32,
@@ -450,7 +542,62 @@ impl Overlay {
         let Some(r) = self.selection.or_else(|| self.candidate()) else {
             return;
         };
-        app::send(cx, Event::Selection(self.display.clone(), r, self.mode));
+        if self.selection.is_none() {
+            self.selection = Some(r);
+            cx.notify();
+            return;
+        }
+        let (x, y, width, height) =
+            r.pixel_bounds(self.display.map.pixel_width, self.display.map.pixel_height);
+        if width == 0 || height == 0 {
+            return;
+        }
+        let rect = Rect::new(x as f32, y as f32, width as f32, height as f32);
+        let gif = self.mode == CaptureMode::Gif;
+        let rate = self
+            .rate_input(w, cx)
+            .read(cx)
+            .value()
+            .parse::<u32>()
+            .unwrap_or_else(|_| self.default_rate(cx));
+        let rate = if gif {
+            rate.clamp(1, 30)
+        } else {
+            rate.clamp(100, 5000)
+        };
+        app::send(cx, Event::StartTask(self.display.clone(), rect, gif, rate));
+    }
+    fn default_rate(&self, cx: &App) -> u32 {
+        if self.mode == CaptureMode::Gif {
+            cx.try_global::<app::Runtime>()
+                .map_or(15, |rt| rt.config.gif.fps)
+        } else {
+            450
+        }
+    }
+    fn rate_input(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let idx = usize::from(self.mode == CaptureMode::Long);
+        let rate = self.default_rate(cx);
+        self.rates[idx]
+            .get_or_insert_with(|| {
+                cx.new(|cx| InputState::new(w, cx).default_value(rate.to_string()))
+            })
+            .clone()
+    }
+    fn rate_focused(&self, w: &Window, cx: &App) -> bool {
+        self.rates
+            .iter()
+            .flatten()
+            .any(|input| input.read(cx).focus_handle(cx).is_focused(w))
+    }
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selection = Some(Rect::new(
+            0.,
+            0.,
+            self.display.map.pixel_width as f32,
+            self.display.map.pixel_height as f32,
+        ));
+        cx.notify();
     }
 }
 impl Render for Overlay {
@@ -470,11 +617,13 @@ impl Render for Overlay {
         } else {
             Rect::default()
         };
-        let color = self.display.image.get_pixel(
+        let color = *self.display.image.get_pixel(
             (self.hover.x.max(0.) as u32).min(self.display.image.width() - 1),
             (self.hover.y.max(0.) as u32).min(self.display.image.height() - 1),
         );
-        let guide = format!("{} × {} px", r.width as u32, r.height as u32);
+        let (_, _, width, height) =
+            r.pixel_bounds(self.display.map.pixel_width, self.display.map.pixel_height);
+        let guide = format!("{width} × {height} px");
         let mut root = div()
             .id("capture-overlay")
             .track_focus(&self.focus)
@@ -529,9 +678,10 @@ impl Render for Overlay {
                         cx.defer(app::restore_capture_focus);
                         return;
                     }
-                    if this.editor.is_some() {
+                    if this.editing() {
                         return;
                     }
+                    this.focus.focus(w, cx);
                     let p = this.image_point(e.position, w);
                     this.hover = p;
                     if let Some(r) = this.selection.filter(|r| r.contains(p)) {
@@ -565,7 +715,7 @@ impl Render for Overlay {
                     cx.notify();
                     return;
                 }
-                if this.editor.is_some() {
+                if this.editing() {
                     return;
                 }
                 this.hover = p;
@@ -597,7 +747,7 @@ impl Render for Overlay {
                         this.apply_resized_selection(w, cx);
                         return;
                     }
-                    if this.editor.is_some() {
+                    if this.editing() || (this.moving.is_none() && this.anchor.is_none()) {
                         return;
                     }
                     this.anchor = None;
@@ -611,8 +761,17 @@ impl Render for Overlay {
                     cx.notify();
                 }),
             )
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" && (this.editor.is_none() || this.resizing.is_some())
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if !this.editing()
+                    && !e.is_held
+                    && e.keystroke.key == "enter"
+                    && this.rate_focused(w, cx)
+                {
+                    this.finish(w, cx);
+                    w.prevent_default();
+                    cx.stop_propagation();
+                } else if e.keystroke.key == "escape"
+                    && (!this.editing() || this.resizing.is_some())
                 {
                     app::close_overlays(cx);
                     cx.stop_propagation();
@@ -622,7 +781,7 @@ impl Render for Overlay {
                 if !this.active {
                     return;
                 }
-                if this.editor.is_some() {
+                if this.editing() {
                     if e.keystroke.modifiers.shift
                         && this
                             .editor
@@ -655,8 +814,29 @@ impl Render for Overlay {
                     }
                     return;
                 }
+                if this.rate_focused(w, cx)
+                    || e.keystroke.modifiers.control
+                    || e.keystroke.modifiers.platform
+                    || e.keystroke.modifiers.alt
+                {
+                    return;
+                }
                 match e.keystroke.key.as_str() {
-                    "enter" => this.finish(w, cx),
+                    "enter" if !e.is_held => this.finish(w, cx),
+                    "1" if !e.is_held
+                        && this.mode != CaptureMode::Screenshot
+                        && this.selection.is_some() =>
+                    {
+                        this.finish(w, cx)
+                    }
+                    "s" | "g" | "l" if this.selection.is_some() => {
+                        let mode = match e.keystroke.key.as_str() {
+                            "g" => CaptureMode::Gif,
+                            "l" => CaptureMode::Long,
+                            _ => CaptureMode::Screenshot,
+                        };
+                        this.change_mode(mode, w, cx);
+                    }
                     "c" => {
                         let x = (this.hover.x.max(0.) as u32).min(this.display.image.width() - 1);
                         let y = (this.hover.y.max(0.) as u32).min(this.display.image.height() - 1);
@@ -666,15 +846,7 @@ impl Render for Overlay {
                             p[0], p[1], p[2]
                         ));
                     }
-                    "a" => {
-                        this.selection = Some(Rect::new(
-                            0.,
-                            0.,
-                            this.display.image.width() as f32,
-                            this.display.image.height() as f32,
-                        ));
-                        cx.notify();
-                    }
+                    "a" => this.select_all(cx),
                     "left" | "right" | "up" | "down" => {
                         let Some(mut r) = this.selection.or_else(|| this.candidate()) else {
                             return;
@@ -689,8 +861,10 @@ impl Render for Overlay {
                             r.width = (r.width + dx).max(1.);
                             r.height = (r.height + dy).max(1.);
                         } else {
-                            r.x += dx;
-                            r.y += dy;
+                            r.x = (r.x + dx)
+                                .clamp(0., (this.display.image.width() as f32 - r.width).max(0.));
+                            r.y = (r.y + dy)
+                                .clamp(0., (this.display.image.height() as f32 - r.height).max(0.));
                         }
                         this.selection = Some(r.intersect(Rect::new(
                             0.,
@@ -717,69 +891,100 @@ impl Render for Overlay {
                     .child(guide),
             );
         }
-        let toolbar = snip_core::geometry::place_toolbar(
-            ui,
-            Rect::new(0., 0., f32::from(s.width), f32::from(s.height)),
-            280.,
-            40.,
-        );
-        let toolbar_x = toolbar.x;
-        let toolbar_y = toolbar.y;
-        if self.selection.is_some() && self.anchor.is_none() && self.editor.is_none() {
+        if self.selection.is_some()
+            && self.anchor.is_none()
+            && !self.editing()
+            && self.resizing.is_none()
+        {
+            let setup = self.mode != CaptureMode::Screenshot;
+            let gif = self.mode == CaptureMode::Gif;
+            let width = if setup { 306. } else { 220. };
+            let toolbar = snip_core::geometry::place_toolbar(
+                ui,
+                Rect::new(0., 0., f32::from(s.width), f32::from(s.height)),
+                width,
+                if f32::from(s.width) < width + 16. {
+                    76.
+                } else {
+                    40.
+                },
+            );
+            let mut controls = div()
+                .h_flex()
+                .items_center()
+                .justify_end()
+                .flex_wrap()
+                .gap_1()
+                .child(mode_buttons(self.mode, false, cx, Self::change_mode))
+                .child(design::divider(cx));
+            if setup {
+                let input = self.rate_input(window, cx);
+                let label = if gif {
+                    "录制帧率 (1–30 FPS)"
+                } else {
+                    "采集间隔 (100–5000 ms)"
+                };
+                controls = controls
+                    .child(design::tipped(
+                        "rate-tip",
+                        label,
+                        div()
+                            .w(px(58.))
+                            .child(Input::new(&input).small().aria_label(label)),
+                    ))
+                    .child(design::detail(cx).child(if gif { "FPS" } else { "ms" }));
+            }
+            let tip = match self.mode {
+                CaptureMode::Gif => "开始录制 (1 / Enter)",
+                CaptureMode::Long => "开始长截图 (1 / Enter)",
+                CaptureMode::Screenshot => "编辑选区 (Enter)",
+            };
+            controls = controls
+                .child(design::tipped(
+                    "full-tip",
+                    "选择当前屏幕 (A)",
+                    Button::new("full")
+                        .with_size(px(28.))
+                        .ghost()
+                        .icon(design::glyph("monitor", 16.))
+                        .accessibility_label("选择当前屏幕")
+                        .on_click(cx.listener(|v, _, _, cx| v.select_all(cx))),
+                ))
+                .child(design::tipped(
+                    "start-tip",
+                    tip,
+                    Button::new("confirm")
+                        .with_size(px(28.))
+                        .primary()
+                        .accessibility_label(tip)
+                        .child(crate::task_toolbar::action_icon(
+                            if setup { "play" } else { "pencil" },
+                            if setup { "1" } else { "" },
+                        ))
+                        .on_click(cx.listener(|v, _, w, cx| v.finish(w, cx))),
+                ))
+                .child(design::tipped(
+                    "cancel-tip",
+                    "取消截图 (Esc)",
+                    Button::new("cancel")
+                        .with_size(px(28.))
+                        .ghost()
+                        .icon(design::glyph("x", 16.))
+                        .accessibility_label("取消截图")
+                        .on_click(|_, _, cx| app::close_overlays(cx)),
+                ));
             root = root.child(
                 design::panel(cx)
                     .absolute()
-                    .left(px(toolbar_x))
-                    .top(px(toolbar_y))
+                    .left(px(toolbar.x))
+                    .top(px(toolbar.y))
                     .w(px(toolbar.width))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .p_1()
-                    .child(
-                        div()
-                            .h_flex()
-                            .justify_end()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(
-                                Button::new("cancel")
-                                    .small()
-                                    .ghost()
-                                    .label("取消")
-                                    .tooltip("取消截图 (Esc)")
-                                    .on_click(|_, _, cx| app::close_overlays(cx)),
-                            )
-                            .child(
-                                Button::new("full")
-                                    .small()
-                                    .ghost()
-                                    .label("全屏")
-                                    .tooltip("选择当前屏幕 (A)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.selection = Some(Rect::new(
-                                            0.,
-                                            0.,
-                                            this.display.image.width() as f32,
-                                            this.display.image.height() as f32,
-                                        ));
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("confirm")
-                                    .small()
-                                    .primary()
-                                    .label(match self.mode {
-                                        CaptureMode::Screenshot => "编辑选区",
-                                        CaptureMode::Long => "开始长截图",
-                                        CaptureMode::Gif => "设置录制",
-                                    })
-                                    .tooltip("确认选区 (Enter)")
-                                    .on_click(cx.listener(|this, _, w, cx| this.finish(w, cx))),
-                            ),
-                    ),
+                    .child(controls),
             );
         }
-        if self.editor.is_some() || self.resizing.is_some() {
+        if self.editing() || self.resizing.is_some() {
             if self.resizing.is_none()
                 && let Some(editor) = &self.editor
             {
@@ -979,6 +1184,71 @@ mod tests {
         });
     }
     #[gpui_kit::test]
+    fn switch_modes_preserves_selection_until_explicit_start(cx: &mut TestAppContext) {
+        let (window, view) = fixture(cx, vec![]);
+        let rx = cx.update(crate::app::init_test_runtime);
+        let mut visual = VisualTestContext::from_window(window, cx);
+        let initial = Rect::new(20., 30., 260., 190.);
+        let editor = visual.update(|w, cx| {
+            view.update(cx, |v, cx| v.restore_selection(initial, w, cx));
+            let _ = w.draw(cx);
+            view.read(cx).editor.clone().unwrap()
+        });
+        cx.simulate_keystrokes(window, "g");
+        visual.update(|w, cx| {
+            let _ = w.draw(cx);
+            let v = view.read(cx);
+            assert_eq!(v.mode, CaptureMode::Gif);
+            assert!(!v.editing());
+            assert_eq!(v.selection, Some(initial));
+            assert!(
+                cx.try_global::<crate::editor::ActiveCaptureEditor>()
+                    .is_none()
+            );
+            v.rates[0]
+                .clone()
+                .unwrap()
+                .update(cx, |i, cx| i.set_value("25", w, cx));
+        });
+        cx.simulate_keystrokes(window, "shift-right l shift-down");
+        visual.update(|w, cx| {
+            let _ = w.draw(cx);
+            let v = view.read(cx);
+            assert_eq!(v.mode, CaptureMode::Long);
+            assert_eq!(v.selection, Some(Rect::new(20., 30., 261., 191.)));
+            assert_eq!(
+                v.rates[1].as_ref().unwrap().read(cx).value().as_str(),
+                "450"
+            );
+            assert!(rx.try_recv().is_err());
+        });
+        cx.simulate_keystrokes(window, "s");
+        visual.update(|w, cx| {
+            let _ = w.draw(cx);
+            let v = view.read(cx);
+            assert!(v.editing());
+            assert_eq!(v.editor.as_ref(), Some(&editor));
+            assert_eq!(editor.read(cx).doc.original.dimensions(), (261, 191));
+        });
+        cx.simulate_keystrokes(window, "g 1");
+        let Ok(crate::app::Event::StartTask(_, rect, true, 25)) = rx.try_recv() else {
+            panic!("expected an explicit GIF start using the previously entered FPS")
+        };
+        assert_eq!(rect, Rect::new(20., 30., 261., 191.));
+        assert!(rx.try_recv().is_err());
+        cx.simulate_keystrokes(window, "l");
+        visual.update(|w, cx| {
+            let _ = w.draw(cx);
+            let input = view.read(cx).rates[1].clone().unwrap();
+            input.update(cx, |v, cx| v.focus(w, cx));
+            let _ = w.draw(cx);
+        });
+        cx.simulate_keystrokes(window, "enter");
+        assert!(
+            matches!(rx.try_recv(),Ok(crate::app::Event::StartTask(_,r,false,450)) if r == rect)
+        );
+    }
+    #[gpui_kit::test]
     fn selected_capture_resizes_through_real_handle_events(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (window, view) = cx.update(|cx| {
@@ -1007,6 +1277,7 @@ mod tests {
                         },
                         texture: crate::app::texture(&image),
                         mode: CaptureMode::Screenshot,
+                        rates: Default::default(),
                         anchor: None,
                         moving: None,
                         selection: Some(Rect::new(100., 100., 400., 300.)),
@@ -1084,5 +1355,46 @@ mod tests {
                 (501, 400)
             )
         });
+        for (key, from, to, expected) in [
+            (
+                "g",
+                (300.5, 250.),
+                (340., 280.),
+                Rect::new(100., 100., 580., 460.),
+            ),
+            (
+                "l",
+                (340., 280.),
+                (260., 220.),
+                Rect::new(100., 100., 420., 340.),
+            ),
+        ] {
+            cx.simulate_keystrokes(window, key);
+            visual.update(|w, cx| {
+                let _ = w.draw(cx);
+            });
+            visual.simulate_mouse_down(
+                point(px(from.0), px(from.1)),
+                MouseButton::Left,
+                Default::default(),
+            );
+            visual.update(|w, cx| {
+                let _ = w.draw(cx);
+            });
+            visual.simulate_mouse_move(
+                point(px(to.0), px(to.1)),
+                Some(MouseButton::Left),
+                Default::default(),
+            );
+            visual.simulate_mouse_up(
+                point(px(to.0), px(to.1)),
+                MouseButton::Left,
+                Default::default(),
+            );
+            cx.update(|cx| {
+                assert!(!view.read(cx).editing());
+                assert_eq!(view.read(cx).selection, Some(expected));
+            });
+        }
     }
 }
