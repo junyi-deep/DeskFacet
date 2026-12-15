@@ -257,6 +257,10 @@ fn read_taskbars(bars: &mut Vec<RECT>) {
 }
 
 pub fn indicator_display_at(point: Point) -> Option<Rect> {
+    desktop_display_at(point).map(|(_, bounds)| bounds)
+}
+
+pub fn desktop_display_at(point: Point) -> Option<(u64, Rect)> {
     let point = POINT {
         x: point.x as i32,
         y: point.y as i32,
@@ -272,11 +276,14 @@ pub fn indicator_display_at(point: Point) -> Option<Rect> {
             return None;
         }
         let bounds = info.rcMonitor;
-        Some(Rect::new(
-            bounds.left as f32,
-            bounds.top as f32,
-            (bounds.right - bounds.left) as f32,
-            (bounds.bottom - bounds.top) as f32,
+        Some((
+            monitor.0 as u64,
+            Rect::new(
+                bounds.left as f32,
+                bounds.top as f32,
+                (bounds.right - bounds.left) as f32,
+                (bounds.bottom - bounds.top) as f32,
+            ),
         ))
     }
 }

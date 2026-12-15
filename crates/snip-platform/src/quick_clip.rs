@@ -1,7 +1,39 @@
 //! Snapshot a changed clipboard only. Unlike F3, never interpret a string as a file path.
 use anyhow::{Context, Result, ensure};
 pub use native::{PasteTarget, sequence};
-use snip_core::clip_history::Content;
+use snip_core::{clip_history::Content, geometry::Point};
+use std::sync::Arc;
+
+pub fn pin_image(content: &Content) -> Result<Arc<image::RgbaImage>> {
+    match content {
+        Content::Image(image) => Ok(Arc::new(image.clone())),
+        Content::Text(text) => Ok(Arc::new(crate::clipboard::render(
+            &snip_core::clipboard::from_text(text)?,
+        )?)),
+    }
+}
+
+/// Query before activating the picker. Protected fields never supply a caret.
+#[cfg(target_os = "macos")]
+pub fn caret() -> Option<(Point, f32)> {
+    let line = crate::MacCaretReader::default().position(crate::foreground_application_pid())?;
+    Some((line.bottom, line.top))
+}
+#[cfg(target_os = "windows")]
+pub fn caret() -> Option<(Point, f32)> {
+    use crate::IndicatorCaret;
+    let (focus, source) = crate::indicator_focus(true)?;
+    let bottom = match source {
+        IndicatorCaret::Unavailable => return None,
+        IndicatorCaret::Native(point) => point,
+        IndicatorCaret::CheckAccessibility(_) => {
+            crate::WindowsCaretReader::new()?.position(focus)?
+        }
+    };
+    // The Windows reader reports only the baseline. Reserve one line above it.
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(focus.window()) };
+    Some((bottom, bottom.y - 24. * dpi.max(96) as f32 / 96.))
+}
 
 pub fn snapshot(version: u64) -> Result<Option<Content>> {
     if !native::recordable() {
@@ -54,7 +86,7 @@ mod native {
             })
         })
     }
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq)]
     pub struct PasteTarget(i32);
     impl PasteTarget {
         pub fn capture() -> Option<Self> {
@@ -117,7 +149,7 @@ mod native {
             .all(|name| IsClipboardFormatAvailable(RegisterClipboardFormatW(name)).is_err())
         }
     }
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq)]
     pub struct PasteTarget {
         window: usize,
         pid: u32,

@@ -33,6 +33,7 @@ pub struct QuickClipConfig {
     pub enabled: bool,
     pub shortcut: String,
     pub auto_paste: bool,
+    pub window_size: [u32; 2],
     pub max_entries: usize,
     pub retention_months: u32,
 }
@@ -42,6 +43,7 @@ impl Default for QuickClipConfig {
             enabled: false,
             shortcut: "Ctrl+`".into(),
             auto_paste: true,
+            window_size: [488, 438],
             max_entries: 5000,
             retention_months: 6,
         }

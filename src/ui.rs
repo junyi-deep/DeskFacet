@@ -35,6 +35,9 @@ gpui_kit::assets::icon_assets!(
         ListOrdered,
         MoveDiagonal2,
         Monitor,
+        Minus,
+        Plus,
+        Pause,
         Moon,
         MousePointer2,
         MousePointerClick,
@@ -280,6 +283,53 @@ pub(crate) fn glyph(name: &str, size: f32) -> Icon {
         .path(format!("icons/{name}.svg"))
         .size(px(size))
 }
+/// GPUI Kit's managed button tooltip covers the pointer. Keep the button as the
+/// sole tab stop, and present the same hint when focus enters via the keyboard.
+#[derive(IntoElement)]
+struct FocusTip {
+    child: AnyElement,
+    label: SharedString,
+}
+
+impl RenderOnce for FocusTip {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = w.use_state(cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        let show = w.last_input_was_keyboard() && focus.contains_focused(w, cx);
+        div()
+            .relative()
+            .track_focus(&focus)
+            .tab_stop(false)
+            .child(self.child)
+            .when(show, |d| {
+                d.child(deferred(
+                    anchored()
+                        .offset(point(px(0.), px(29.)))
+                        .snap_to_window_with_margin(px(4.))
+                        .child(image_label().px_2().py_1().child(self.label)),
+                ))
+            })
+    }
+}
+
+pub fn tipped(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    child: impl IntoElement,
+) -> impl IntoElement {
+    let label = label.into();
+    let hover = label.clone();
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .tooltip(move |w, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(hover.clone()).build(w, cx)
+        })
+        .child(FocusTip {
+            child: child.into_any_element(),
+            label: label.clone(),
+        })
+}
+
 pub fn detail(cx: &App) -> Div {
     div()
         .text_size(px(DETAIL))

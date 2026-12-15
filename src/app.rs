@@ -634,13 +634,16 @@ impl Drop for ClipboardJob {
         CLIPBOARD_PENDING.store(false, std::sync::atomic::Ordering::Release);
     }
 }
-// A visible annotation toolbar owns F3; otherwise read the system clipboard.
+// The active picker owns F3 before the annotation toolbar or the system clipboard.
 pub(crate) fn read_clipboard_command(
     cmd: Command,
     cx: &mut App,
     read: impl FnOnce() -> anyhow::Result<Arc<image::RgbaImage>> + Send + 'static,
 ) {
     if matches!(cmd, Command::Paste) {
+        if crate::quick_clip::pin_selected(cx) {
+            return;
+        }
         let capture = (!cx.global::<Runtime>().overlays.is_empty())
             .then(|| {
                 cx.try_global::<crate::editor::ActiveCaptureEditor>()

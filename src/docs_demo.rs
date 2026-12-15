@@ -129,7 +129,7 @@ pub fn run(cx: &mut App) {
                             .pins
                             .insert(pin_id, app::PinRecord { handle, view });
                     }
-                    "gif" | "long-controls" => {
+                    "gif" | "gif-ready" | "long-controls" => {
                         backdrop(image.clone(), bounds, cx)?;
                         let display = snip_platform::CapturedDisplay {
                             id,
@@ -151,7 +151,7 @@ pub fn run(cx: &mut App) {
                         crate::task_toolbar::open(
                             display,
                             Rect::new(260., 180., 640., 360.),
-                            mode == "gif",
+                            mode != "long-controls",
                             cx,
                         )?;
                     }

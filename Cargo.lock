@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "DeskFacet"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -6977,7 +6977,7 @@ dependencies = [
 
 [[package]]
 name = "snip-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6996,11 +6996,12 @@ dependencies = [
 
 [[package]]
 name = "snip-platform"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "arboard",
  "block2 0.6.2",
+ "clipboard-win",
  "dispatch2",
  "image",
  "objc2 0.6.5",
@@ -7021,7 +7022,7 @@ dependencies = [
 
 [[package]]
 name = "snip-update"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "reqwest",

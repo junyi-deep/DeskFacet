@@ -1,5 +1,13 @@
 # 实际测试记录
 
+## 2026-12-15 · v0.1.6 快捷剪贴板和 GIF 控制栏
+
+- 在 Apple Silicon 上通过格式检查、工作区 check、Clippy（全部目标，警告视为错误）、debug 构建、版本一致性校验和 `cargo test --locked --workspace`。191 项通过，4 项原生桌面/权限、1 项发布包验证按项目配置忽略。
+- GPUI 测试覆盖模拟激活选择器后的全局贴图命令、原始图片尺寸、关闭后释放命令、窗口尺寸恢复、负坐标和边角定位、列表外预览和键盘离开后关闭。另测 GIF 控制栏的 Ctrl+C、⌘C 在缺少原生句柄时进入可重试的错误提示。使用 macOS 独立 NSPasteboard 写入两帧 GIF，读回字节一致，两帧解码后不同；未覆盖用户剪贴板。
+- 本机临时打包 debug 可执行文件，以 `--docs-demo gif-ready` 和 `--docs-demo quick-clip` 启动。检查 380 × 96 控制栏、帧率与尺寸、复制按钮键盘聚焦气泡、预览开关及可访问名称、列表方向键选择和 Tab 切换。仅使用示例数据。
+- Windows 平台适配模块通过 `cargo clippy --locked -p snip-platform --all-targets --target x86_64-pc-windows-msvc -- -D warnings`。完整 Windows 构建、原生测试和两端打包由标签流水线执行。
+- 待真机复核：外部编辑器的 AX/UIA 文本光标与无权限回退，混合 DPI 副屏边缘切换，真实系统 F3 输入与长文本跨窗滚动。录制后按复制快捷键并关闭控制栏，在支持动图的应用粘贴检查动画，Windows 同时检查资源管理器粘贴文件。
+
 ## 2026-12-14 · 快捷剪贴板 v0.1.4（#9）
 
 - 本机 macOS ARM64：`cargo fmt --all -- --check`、`cargo check --locked --workspace`、`cargo build --locked` 和 `cargo test --locked --workspace` 通过。176 项通过、5 项忽略（4 项桌面/权限、1 项原生发布包验证）。覆盖快捷键启用、清空与冲突，设置持久化，历史去重、容量和损坏文件，收藏重排及图像像素往返，GPUI 搜索、方向键、Tab、Esc 与新条目到达时的选中状态。

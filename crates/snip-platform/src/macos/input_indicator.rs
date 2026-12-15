@@ -103,6 +103,10 @@ pub fn caps_lock_active() -> bool {
 }
 
 pub fn indicator_display_at(point: Point) -> Option<Rect> {
+    desktop_display_at(point).map(|(_, bounds)| bounds)
+}
+
+pub fn desktop_display_at(point: Point) -> Option<(u64, Rect)> {
     let mut id = 0;
     let mut count = 0;
     let location = CGPoint::new(f64::from(point.x), f64::from(point.y));
@@ -112,11 +116,14 @@ pub fn indicator_display_at(point: Point) -> Option<Rect> {
         return None;
     }
     let bounds = CGDisplayBounds(id);
-    Some(Rect::new(
-        bounds.origin.x as f32,
-        bounds.origin.y as f32,
-        bounds.size.width as f32,
-        bounds.size.height as f32,
+    Some((
+        u64::from(id),
+        Rect::new(
+            bounds.origin.x as f32,
+            bounds.origin.y as f32,
+            bounds.size.width as f32,
+            bounds.size.height as f32,
+        ),
     ))
 }
 

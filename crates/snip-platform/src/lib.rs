@@ -17,7 +17,7 @@ mod input_indicator_macos;
 #[cfg(target_os = "macos")]
 pub use input_indicator_macos::{
     InputModeReader, MacCaretPosition, MacCaretReader, MacInputMode, caps_lock_active,
-    foreground_application_pid, indicator_display_at,
+    desktop_display_at, foreground_application_pid, indicator_display_at,
 };
 #[cfg(target_os = "macos")]
 #[path = "macos/wind_input.rs"]
@@ -51,6 +51,8 @@ use raw_window_handle::RawWindowHandle;
 use snip_core::geometry::{DisplayMap, Point, Rect};
 use std::{borrow::Cow, sync::Arc};
 mod clipboard;
+mod gif_clipboard;
+pub use gif_clipboard::GifClipboard;
 pub mod quick_clip;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
