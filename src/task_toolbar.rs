@@ -1555,11 +1555,7 @@ mod tests {
                 })
                 .unwrap();
         });
-        for key in [
-            "ctrl-c",
-            #[cfg(target_os = "macos")]
-            "cmd-c",
-        ] {
+        let assert_copy = |cx: &mut gpui_kit::TestAppContext, key: &str| {
             cx.simulate_keystrokes(handle, key);
             cx.update(|cx| {
                 view.update(cx, |v, _| {
@@ -1568,7 +1564,10 @@ mod tests {
                     v.message.clear();
                 })
             });
-        }
+        };
+        assert_copy(cx, "ctrl-c");
+        #[cfg(target_os = "macos")]
+        assert_copy(cx, "cmd-c");
         cx.update(|cx| {
             view.update(cx, |v, cx| {
                 v.gif = false;
