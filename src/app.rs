@@ -1594,21 +1594,16 @@ pub fn check_screen_permission(cx: &mut App) {
         let _ = tx.send_blocking(event);
     });
 }
+pub(crate) fn screen_settings(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    crate::macos_permissions::screen_settings(cx);
+    #[cfg(target_os = "windows")]
+    if let Some(url) = snip_platform::screen_permission_settings_url() {
+        cx.open_url(url);
+    }
+}
+
 fn screen_permission_dialog(cx: &mut App) {
-    show_screen_permission_prompt("", cx);
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn screen_permission_after_update(reset: bool, cx: &mut App) {
-    let note = if reset {
-        "新版已安装，旧录屏授权已清除。请重新允许当前应用。\n\n"
-    } else {
-        "新版已安装，未能自动清除旧录屏授权。\n\n"
-    };
-    show_screen_permission_prompt(note, cx);
-}
-
-fn show_screen_permission_prompt(note: &str, cx: &mut App) {
     if cx.global::<Runtime>().permission_prompt {
         return;
     }
@@ -1625,7 +1620,7 @@ fn show_screen_permission_prompt(note: &str, cx: &mut App) {
     });
     let detail = if let Some(bundle) = bundle {
         format!(
-            "{note}截图仅在本地处理。请在「屏幕与系统音频录制」中启用下方应用。若列表中没有 DeskFacet，用 + 添加。若开关已开仍无法截图，先用 − 移除旧条目，再用 + 添加当前应用。授权后退出并重新打开 DeskFacet。\n\n{bundle}"
+            "截图仅在本地处理。请在「屏幕与系统音频录制」中启用下方应用。若列表中没有 DeskFacet，用 + 添加。若开关已开仍无法截图，先用 − 移除旧条目，再用 + 添加当前应用。授权后退出并重新打开 DeskFacet。\n\n{bundle}"
         )
     } else {
         "请先通过 DeskFacet.app 启动，再在「屏幕与系统音频录制」中添加该应用包。截图仅在本地处理。"
@@ -1648,10 +1643,8 @@ fn show_screen_permission_prompt(note: &str, cx: &mut App) {
             let answer = receiver.await.ok();
             cx.update(|cx| {
                 cx.global_mut::<Runtime>().permission_prompt = false;
-                if answer == Some(0)
-                    && let Some(url) = snip_platform::screen_permission_settings_url()
-                {
-                    cx.open_url(url);
+                if answer == Some(0) {
+                    screen_settings(cx);
                 }
             });
         })

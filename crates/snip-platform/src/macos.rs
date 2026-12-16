@@ -6,6 +6,7 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSWindow, NSWindowCollectionBehavior,
     NSWindowStyleMask,
 };
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
 use objc2_core_graphics::{
     CGEvent, CGEventTapLocation, CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess,
     CGScrollEventUnit,
@@ -355,9 +356,21 @@ pub fn native_cursor() -> Result<Point> {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> u8;
+    fn AXIsProcessTrustedWithOptions(options: &CFDictionary<CFString, CFBoolean>) -> u8;
+    static kAXTrustedCheckOptionPrompt: &'static CFString;
 }
 pub fn accessibility_permission() -> bool {
     unsafe { AXIsProcessTrusted() != 0 }
+}
+/// The prompt is asynchronous. The result describes trust *before* the user responds.
+pub fn request_accessibility_permission() -> bool {
+    // SAFETY: the framework owns the key for the process lifetime. The retained
+    // dictionary and its Boolean value remain live throughout the synchronous call.
+    unsafe {
+        let options =
+            CFDictionary::from_slices(&[kAXTrustedCheckOptionPrompt], &[CFBoolean::new(true)]);
+        AXIsProcessTrustedWithOptions(&options) != 0
+    }
 }
 pub fn scroll_at(point: Point) -> Result<()> {
     ensure!(

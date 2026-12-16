@@ -13,7 +13,18 @@ pub struct InstallPlan {
     payload: PathBuf,
     result: PathBuf,
     #[cfg(target_os = "macos")]
-    reset_screen_capture: bool,
+    identity_changed: bool,
+    #[cfg(target_os = "macos")]
+    accessibility_granted: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl InstallPlan {
+    /// Only the running, pre-update app can report its existing AX trust.
+    pub fn with_accessibility_grant(mut self, granted: bool) -> Self {
+        self.accessibility_granted = granted;
+        self
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -46,7 +57,7 @@ fn verify_macos_bundle(app: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn screen_capture_identity_changed(previous: &Path, incoming: &Path) -> bool {
+fn signature_identity_changed(previous: &Path, incoming: &Path) -> bool {
     let Ok(requirement) = command("/usr/bin/codesign")
         .args(["--display", "-r-"])
         .arg(previous)
@@ -196,7 +207,7 @@ try {{
         prepared?
     };
     #[cfg(target_os = "macos")]
-    let reset_screen_capture = screen_capture_identity_changed(&target, &payload);
+    let identity_changed = signature_identity_changed(&target, &payload);
     let root = staging.keep();
     Ok(InstallPlan {
         root,
@@ -204,7 +215,9 @@ try {{
         payload,
         result,
         #[cfg(target_os = "macos")]
-        reset_screen_capture,
+        identity_changed,
+        #[cfg(target_os = "macos")]
+        accessibility_granted: false,
     })
 }
 
@@ -280,12 +293,13 @@ try {{
         .arg(&backup)
         .arg(&ready)
         .arg(&plan.result)
-        .arg(if plan.reset_screen_capture {
+        .arg(if plan.identity_changed { "yes" } else { "no" })
+        .args(["/usr/bin/tccutil", "/usr/bin/open"])
+        .arg(if plan.accessibility_granted {
             "yes"
         } else {
             "no"
         })
-        .args(["/usr/bin/tccutil", "/usr/bin/open"])
         .stdout(log.try_clone()?)
         .stderr(log)
         .spawn()?;
@@ -383,9 +397,9 @@ mod tests {
                 .to_string()
                 .contains("签名")
         );
-        assert!(screen_capture_identity_changed(&previous, &incoming));
-        assert!(!screen_capture_identity_changed(&previous, &previous));
-        assert!(!screen_capture_identity_changed(
+        assert!(signature_identity_changed(&previous, &incoming));
+        assert!(!signature_identity_changed(&previous, &previous));
+        assert!(!signature_identity_changed(
             &temp.path().join("Missing.app"),
             &incoming,
         ));
@@ -393,8 +407,8 @@ mod tests {
         // comment marker that appears in ad-hoc signatures.
         let text_edit = Path::new("/System/Applications/TextEdit.app");
         let calculator = Path::new("/System/Applications/Calculator.app");
-        assert!(!screen_capture_identity_changed(text_edit, text_edit));
-        assert!(screen_capture_identity_changed(text_edit, calculator));
+        assert!(!signature_identity_changed(text_edit, text_edit));
+        assert!(signature_identity_changed(text_edit, calculator));
     }
 
     #[cfg(target_os = "macos")]
@@ -403,23 +417,45 @@ mod tests {
         use super::*;
         use std::os::unix::fs::PermissionsExt;
 
-        for (reset, reset_exit, has_payload, expected, launch_arg) in [
-            ("no", "0", true, "ok", ""),
+        for (reset, trusted, screen_exit, ax_exit, has_payload, expected, launch_args) in [
+            ("no", "yes", "0", "0", true, "ok", ""),
             (
                 "yes",
+                "no",
+                "0",
                 "0",
                 true,
                 "ok-screen-capture-reset",
-                "--screen-capture-reset=done",
+                "--screen-capture-reset=done --accessibility-reset=skipped",
             ),
             (
                 "yes",
+                "yes",
+                "0",
+                "0",
+                true,
+                "ok-screen-capture-reset",
+                "--screen-capture-reset=done --accessibility-reset=done",
+            ),
+            (
+                "yes",
+                "yes",
                 "1",
+                "0",
                 true,
                 "ok-screen-capture-reset-failed",
-                "--screen-capture-reset=failed",
+                "--screen-capture-reset=failed --accessibility-reset=done",
             ),
-            ("yes", "0", false, "failed", ""),
+            (
+                "yes",
+                "yes",
+                "0",
+                "1",
+                true,
+                "ok-screen-capture-reset",
+                "--screen-capture-reset=done --accessibility-reset=failed",
+            ),
+            ("yes", "yes", "0", "0", false, "failed", ""),
         ] {
             let temp = tempfile::tempdir().unwrap();
             let path = |name| temp.path().join(name);
@@ -441,16 +477,26 @@ mod tests {
                 "fake-tccutil",
                 r#"#!/bin/sh
 [ "$(cat "$TEST_TARGET")" = new ] || exit 2
-[ "$*" = 'reset ScreenCapture dev.deskfacet.desktop' ] || exit 3
-printf 'reset\n' >> "$TEST_LOG"
-exit "$TEST_RESET_EXIT"
+[ "$1" = reset ] && [ "$3" = dev.deskfacet.desktop ] && [ "$#" = 3 ] || exit 3
+printf '%s\n' "$2" >> "$TEST_LOG"
+case "$2" in
+    ScreenCapture) exit "$TEST_SCREEN_EXIT" ;;
+    Accessibility) exit "$TEST_AX_EXIT" ;;
+    *) exit 4 ;;
+esac
 "#,
             );
             let open = tool(
                 "fake-open",
                 r#"#!/bin/sh
 [ "$1" = "$TEST_TARGET" ] || exit 2
-printf 'open %s %s\n' "$(cat "$1")" "$3" >> "$TEST_LOG"
+version=$(cat "$1")
+shift
+if [ "$#" -gt 0 ]; then
+    [ "$1" = --args ] || exit 3
+    shift
+fi
+printf 'open %s %s\n' "$version" "$*" >> "$TEST_LOG"
 "#,
             );
             let mut stopped = command("/usr/bin/true").spawn().unwrap();
@@ -467,22 +513,28 @@ printf 'open %s %s\n' "$(cat "$1")" "$3" >> "$TEST_LOG"
                 .arg(reset)
                 .arg(tccutil)
                 .arg(open)
+                .arg(trusted)
                 .env("TEST_TARGET", &target)
                 .env("TEST_LOG", &log)
-                .env("TEST_RESET_EXIT", reset_exit)
+                .env("TEST_SCREEN_EXIT", screen_exit)
+                .env("TEST_AX_EXIT", ax_exit)
                 .output()
                 .unwrap();
             assert!(output.status.success(), "{:?}", output);
             assert_eq!(std::fs::read_to_string(result).unwrap(), expected);
             let expected_reset = if reset == "yes" && has_payload {
-                "reset\n"
+                if trusted == "yes" {
+                    "ScreenCapture\nAccessibility\n"
+                } else {
+                    "ScreenCapture\n"
+                }
             } else {
                 ""
             };
             let version = if has_payload { "new" } else { "old" };
             assert_eq!(
                 std::fs::read_to_string(log).unwrap(),
-                format!("{expected_reset}open {version} {launch_arg}\n"),
+                format!("{expected_reset}open {version} {launch_args}\n"),
             );
         }
     }

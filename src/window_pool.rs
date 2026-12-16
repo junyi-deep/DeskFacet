@@ -12,6 +12,8 @@ pub enum Role {
     Menu,
     Trail,
     ImeIndicator,
+    Clipboard,
+    ClipboardDetail,
 }
 #[derive(Default)]
 struct Pool(std::collections::HashMap<Role, Vec<AnyWindowHandle>>);
@@ -28,6 +30,12 @@ pub fn open<V: Render>(
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
 ) -> anyhow::Result<(AnyWindowHandle, Entity<V>)> {
     crate::ui::sync_system_theme(cx);
+    // The Windows picker needs a normal resizable frame. Its preview already
+    // requests a non-activating popup, with its own drag handles.
+    #[cfg(target_os = "windows")]
+    if matches!(role, Role::Clipboard | Role::ClipboardDetail) {
+        return gpui_kit::open_window(options, cx, build);
+    }
     #[cfg(target_os = "windows")]
     if role == Role::Capture {
         let candidates = cx
@@ -166,6 +174,10 @@ pub fn park(role: Role, w: &mut Window, cx: &mut App) {
     {
         if let Ok(raw) = crate::app::raw(w) {
             let _ = snip_platform::show_window(raw, false);
+        } else if matches!(role, Role::Clipboard | Role::ClipboardDetail) {
+            // Without a native surface there is nothing to hide or reuse.
+            w.remove_window();
+            return;
         }
         w.blur(cx);
         w.replace_root(cx, |w, cx| {

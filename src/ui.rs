@@ -53,6 +53,7 @@ gpui_kit::assets::icon_assets!(
         RefreshCw,
         Save,
         ScanText,
+        Search,
         Settings2,
         Slash,
         Spline,

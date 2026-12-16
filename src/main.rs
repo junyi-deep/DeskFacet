@@ -13,6 +13,8 @@ mod editor;
 mod effects;
 mod hotkeys;
 mod ime_indicator;
+#[cfg(target_os = "macos")]
+mod macos_permissions;
 mod ocr_text;
 mod ocr_worker;
 mod overlay;
@@ -103,14 +105,7 @@ fn main() {
         app::start(cx, smoke_test || perf_test || docs_test);
         #[cfg(target_os = "macos")]
         if !smoke_test && !perf_test && !docs_test {
-            let reset = std::env::args().find_map(|arg| match arg.as_str() {
-                "--screen-capture-reset=done" => Some(true),
-                "--screen-capture-reset=failed" => Some(false),
-                _ => None,
-            });
-            if let Some(reset) = reset {
-                cx.defer(move |cx| app::screen_permission_after_update(reset, cx));
-            }
+            cx.defer(macos_permissions::on_launch);
         }
         if std::env::args().any(|arg| arg == "--permission-dialog-test") {
             app::send(cx, app::Event::ScreenPermissionDenied);

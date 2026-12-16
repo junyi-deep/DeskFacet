@@ -1152,7 +1152,7 @@ impl Settings {
     }
 
     fn quick_settings(&self, cx: &Context<Self>) -> impl IntoElement {
-        div()
+        let content = div()
             .v_flex()
             .child(
                 row(
@@ -1236,7 +1236,23 @@ impl Settings {
                             .disabled(!self.quick_enabled)
                             .on_click(|_, w, cx| crate::quick_clip::clear(w, cx)),
                     ),
-            )
+            );
+        #[cfg(target_os = "macos")]
+        let content = content.when(
+            self.quick_enabled && self.quick_paste && !snip_platform::accessibility_permission(),
+            |d| {
+                d.child(row(
+                    "自动粘贴权限",
+                    "允许辅助功能后，可将内容粘贴到原应用。",
+                    Button::new("quick-accessibility")
+                        .small()
+                        .outline()
+                        .label("打开系统设置")
+                        .on_click(|_, _, cx| crate::macos_permissions::request_accessibility(cx)),
+                ))
+            },
+        );
+        content
     }
     fn ime_settings(&self, cx: &Context<Self>) -> impl IntoElement {
         let color = picker_hex(&self.ime_colors[0], cx);
@@ -1397,7 +1413,7 @@ impl Settings {
                 "文本光标权限", "请允许当前安装的 DeskFacet。升级后若旧条目已开启但仍不可用，可移除后重新添加。",
                 Button::new("ime-accessibility-settings").small().outline().label("打开系统设置")
                     .on_click(|_, _, cx| {
-                        cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                        crate::macos_permissions::request_accessibility(cx)
                     }),
             )),
         );
@@ -1448,8 +1464,12 @@ impl Settings {
                 .and_then(|path| {
                     let _ = tx.send_blocking(DownloadEvent::Installing);
                     snip_update::prepare_install(&path)
-                })
-                .and_then(snip_update::launch_install);
+                });
+            #[cfg(target_os = "macos")]
+            let result = result.map(|plan| {
+                plan.with_accessibility_grant(snip_platform::accessibility_permission())
+            });
+            let result = result.and_then(snip_update::launch_install);
             if result.is_ok() {
                 let _ = app_tx.send_blocking(app::Event::Command(Command::Quit));
             }
@@ -2363,7 +2383,7 @@ impl Render for Settings {
                     ))
                     .when_some(release, |d, version| {
                         let install_detail = if cfg!(target_os = "macos") {
-                            format!("{version} · 若签名身份变化，更新器将尝试清除旧录屏授权，安装后需重新允许。")
+                            format!("{version} · 签名变化时会重置旧录屏及已获准的辅助功能权限，安装后请手动开启。")
                         } else {
                             version
                         };
@@ -2432,7 +2452,7 @@ impl Render for Settings {
                             }),
                     ),
                 );
-                if let Some(url) = snip_platform::screen_permission_settings_url() {
+                if snip_platform::screen_permission_settings_url().is_some() {
                     content = content
                         .child(
                             div()
@@ -2453,7 +2473,7 @@ impl Render for Settings {
                                 .child(
                                     Button::new("permission-settings")
                                         .label("打开系统设置")
-                                        .on_click(move |_, _, cx| cx.open_url(url)),
+                                        .on_click(|_, _, cx| app::screen_settings(cx)),
                                 ),
                         );
                 }

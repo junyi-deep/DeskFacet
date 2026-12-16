@@ -1,9 +1,11 @@
 //! Opt-in local clipboard picker. Database writes are serialized off the UI thread.
+mod resize;
 mod worker;
 use crate::{
     app::{self, Runtime},
     ui,
     ui::{glyph, tipped},
+    window_pool::{self, Role},
 };
 use gpui_kit::{
     component::{
@@ -40,7 +42,7 @@ impl Global for Session {}
 
 pub fn sync(cx: &mut App) {
     if let Some(handle) = cx.try_global::<Session>().and_then(|s| s.picker) {
-        let _ = handle.update(cx, |_, w, _| w.remove_window());
+        let _ = handle.update(cx, |_, w, cx| close_picker(w, cx));
     }
     let config = cx.global::<Runtime>().config.quick_clip.clone();
     let previous = cx.try_global::<Session>().and_then(|s| s.finished.clone());
@@ -194,7 +196,7 @@ pub fn open(cx: &mut App) {
         return;
     }
     if let Some(h) = cx.global::<Session>().picker
-        && h.update(cx, |_, w, _| w.remove_window()).is_ok()
+        && h.update(cx, |_, w, cx| close_picker(w, cx)).is_ok()
     {
         return;
     }
@@ -327,6 +329,15 @@ fn place(
     )
 }
 
+fn close_picker(w: &mut Window, cx: &mut App) {
+    if cx.global::<Session>().picker == Some(w.window_handle()) {
+        let session = cx.global_mut::<Session>();
+        session.picker = None;
+        session.view = None;
+    }
+    window_pool::park(Role::Clipboard, w, cx);
+}
+
 fn build(
     target: Option<PasteTarget>,
     placement: Option<Placement>,
@@ -347,7 +358,8 @@ fn build(
             cx,
         )
     });
-    gpui_kit::open_window(
+    window_pool::open(
+        Role::Clipboard,
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id: placement.map(|p| p.1),
@@ -363,6 +375,7 @@ fn build(
         },
         cx,
         |w, cx| {
+            #[cfg(target_os = "windows")]
             ui::watch_appearance(w);
             #[cfg(target_os = "macos")]
             app::prepare_window(w);
@@ -385,8 +398,7 @@ struct Picker {
     scroll: UniformListScrollHandle,
     busy: bool,
     initial_size: gpui_kit::Size<Pixels>,
-    hover: Option<u64>,
-    hover_task: Option<Task<()>>,
+    preview_id: Option<u64>,
     popup: Option<AnyWindowHandle>,
     inline: Option<AnyView>,
     resized: Option<[u32; 2]>,
@@ -408,7 +420,7 @@ impl Picker {
             .detach();
         cx.observe_window_activation(w, |v, w, cx| {
             if !w.is_window_active() && !v.busy {
-                w.remove_window();
+                close_picker(w, cx);
                 cx.notify();
             }
         })
@@ -452,8 +464,7 @@ impl Picker {
             scroll: UniformListScrollHandle::new(),
             busy: false,
             initial_size: w.viewport_size(),
-            hover: None,
-            hover_task: None,
+            preview_id: None,
             popup: None,
             inline: None,
             resized: None,
@@ -512,9 +523,12 @@ impl Picker {
                     native::pin_image(&entry.content).map(app::PreparedImage::from_clipboard)
                 })
                 .await;
+            if this.upgrade().is_none() {
+                return;
+            }
             let _ = handle.update(cx, |_, w, cx| match result {
                 Ok(image) => {
-                    w.remove_window();
+                    close_picker(w, cx);
                     app::send(cx, app::Event::Pin(image, None));
                 }
                 Err(e) => {
@@ -550,10 +564,11 @@ impl Picker {
             })
             .await;
             let Ok(Some((target, version))) = handle.update(cx, |_, w, cx| {
-                let _ = this.update(cx, |v, cx| {
+                this.update(cx, |v, cx| {
                     v.busy = false;
                     cx.notify();
-                });
+                })
+                .ok()?;
                 let Ok(version) = result else {
                     ui::notify(w, "写入剪贴板失败，请重试", true, cx);
                     return None;
@@ -563,7 +578,7 @@ impl Picker {
                     return None;
                 }
                 if !w.is_window_active() {
-                    w.remove_window();
+                    close_picker(w, cx);
                     return None;
                 }
                 if let Some(t) = target {
@@ -571,10 +586,10 @@ impl Picker {
                         ui::notify(w, e.to_string(), true, cx);
                         return None;
                     }
-                    w.remove_window();
+                    close_picker(w, cx);
                     Some((t, version))
                 } else {
-                    w.remove_window();
+                    close_picker(w, cx);
                     None
                 }
             }) else {
@@ -652,7 +667,7 @@ fn detail_bounds(
         }
     };
     let width = (content_size.width + px(22.)).max(px(160.)).min(width);
-    let height = content_size.height + px(50.);
+    let height = (content_size.height + px(50.)).max(px(100.)).min(height);
     let origin = if side {
         point(
             if right >= left {
@@ -686,11 +701,14 @@ struct Detail {
     image: Option<Arc<RenderImage>>,
     label: String,
     bounds: gpui_kit::Size<Pixels>,
+    resizable: bool,
+    drag: Option<resize::Resize>,
 }
 impl Detail {
     fn open(
         entry: Arc<Entry>,
         available: gpui_kit::Size<Pixels>,
+        external: bool,
         w: &Window,
         cx: &mut App,
     ) -> Entity<Self> {
@@ -710,11 +728,14 @@ impl Detail {
                         image: None,
                         label,
                         bounds: available,
+                        resizable: false,
+                        drag: None,
                     }
                 }
                 Content::Image(image) => {
-                    let bounds = preview_size(image.dimensions(), available);
-                    let scale = density * f32::from(bounds.width) / image.width() as f32;
+                    // Keep a bounded texture for the whole drag. Resizing only changes layout.
+                    let longest = image.width().max(image.height()) as f32;
+                    let scale = (1280. * density).min(2560.) / longest;
                     let label = entry.preview.clone();
                     cx.on_release(|v: &mut Self, cx| {
                         if let Some(texture) = v.image.take() {
@@ -723,13 +744,15 @@ impl Detail {
                     })
                     .detach();
                     cx.spawn(async move |this, cx| {
-                        let texture = smol::unblock(move || {
-                            let Content::Image(image) = &entry.content else {
-                                unreachable!()
-                            };
-                            app::texture_scaled(image, scale)
-                        })
-                        .await;
+                        let texture = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let Content::Image(image) = &entry.content else {
+                                    unreachable!()
+                                };
+                                app::texture_scaled(image, scale)
+                            })
+                            .await;
                         let _ = this.update(cx, |v, cx| {
                             v.image = Some(texture);
                             cx.notify();
@@ -740,7 +763,9 @@ impl Detail {
                         text: None,
                         image: None,
                         label,
-                        bounds,
+                        bounds: available,
+                        resizable: external,
+                        drag: None,
                     }
                 }
             }
@@ -750,6 +775,7 @@ impl Detail {
 impl Render for Detail {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .relative()
             .v_flex()
             .gap(px(6.))
             .p(px(10.))
@@ -762,7 +788,7 @@ impl Render for Detail {
             .text_color(cx.theme().foreground)
             .text_size(px(ui::BODY))
             .line_height(px(19.))
-            .child(ui::detail(cx).child(self.label.clone()))
+            .child(ui::detail(cx).px_1().truncate().child(self.label.clone()))
             .child(if let Some(text) = &self.text {
                 div()
                     .id("clip-text")
@@ -775,30 +801,17 @@ impl Render for Detail {
                     .into_any_element()
             } else {
                 div()
-                    .w(self.bounds.width)
-                    .h(self.bounds.height)
-                    .mx_auto()
+                    .debug_selector(|| "clip-image".into())
+                    .w_full()
+                    .min_h_0()
+                    .flex_1()
                     .bg(cx.theme().muted)
                     .when_some(self.image.clone(), |d, image| {
                         d.child(img(image).size_full().object_fit(ObjectFit::Contain))
                     })
                     .into_any_element()
             })
-    }
-}
-
-fn preview_hovered(w: &Window) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        w.is_window_hovered()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // GPUI treats only the key window as hovered on macOS. This popup
-        // must not become key: the picker still owns the search field.
-        app::raw(w)
-            .and_then(snip_platform::inspect_window_rect)
-            .is_ok_and(|rect| snip_platform::cursor_position().is_ok_and(|p| rect.contains(p)))
+            .when(self.resizable, |d| resize::handles(d, cx))
     }
 }
 
@@ -817,70 +830,59 @@ impl Render for Drag {
 }
 impl Picker {
     fn dismiss(&mut self, cx: &mut App) {
-        self.hover_task = None;
-        self.hover = None;
+        self.preview_id = None;
         self.inline = None;
         if let Some(window) = self.popup.take() {
-            let _ = window.update(cx, |_, w, _| w.remove_window());
+            let _ = window.update(cx, |_, w, cx| {
+                window_pool::park(Role::ClipboardDetail, w, cx)
+            });
         }
     }
 
-    fn hover_row(&mut self, id: u64, over: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if !over && self.hover != Some(id) {
-            return;
+    fn toggle_preview(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        let closing = self.preview_id == Some(id);
+        self.dismiss(cx);
+        self.search.update(cx, |s, cx| s.focus(w, cx));
+        if !closing && let Some(entry) = self.rows.iter().find(|e| e.id == id).cloned() {
+            self.selected = Some(id);
+            self.preview_id = Some(id);
+            self.preview(entry, w, cx);
         }
-        self.hover = over.then_some(id);
-        let handle = w.window_handle();
-        self.hover_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(if over { 280 } else { 240 }))
-                .await;
-            loop {
-                let keep = handle
-                    .update(cx, |_, w, cx| {
-                        this.update(cx, |v, cx| {
-                            if !over
-                                && v.inline.is_some()
-                                && w.mouse_position().y >= w.viewport_size().height - px(148.)
-                            {
-                                return false;
-                            }
-                            if !over
-                                && v.popup.is_some_and(|h| {
-                                    h.update(cx, |_, w, _| preview_hovered(w)).unwrap_or(false)
-                                })
-                            {
-                                return true;
-                            }
-                            if let Some(h) = v.popup.take() {
-                                let _ = h.update(cx, |_, w, _| w.remove_window());
-                            }
-                            v.inline = None;
-                            if over && let Some(entry) = v.rows.iter().find(|e| e.id == id).cloned()
-                            {
-                                v.preview(entry, w, cx);
-                            }
-                            cx.notify();
-                            false
-                        })
-                        .unwrap_or(false)
-                    })
-                    .unwrap_or(false);
-                if !keep {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(180))
-                    .await;
-            }
-        }));
+        cx.notify();
+    }
+
+    fn escape(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_id.is_some() {
+            self.dismiss(cx);
+            cx.notify();
+        } else {
+            close_picker(w, cx);
+        }
     }
 
     fn preview(&mut self, entry: Arc<Entry>, w: &Window, cx: &mut Context<Self>) {
         let area = w.display(cx).and_then(|display| {
             let row_y = w.bounds().top() + w.mouse_position().y;
-            detail_bounds(w.bounds(), display.visible_bounds(), row_y, &entry.content)
-                .map(|bounds| (bounds, display.id()))
+            let work = display.visible_bounds();
+            let bounds = detail_bounds(w.bounds(), work, row_y, &entry.content).or_else(|| {
+                // With no free edge keep the image resizable, leaving the list header accessible.
+                if !matches!(entry.content, Content::Image(_)) {
+                    return None;
+                }
+                let area = work.intersect(&w.bounds());
+                let available = size(area.size.width - px(24.), area.size.height - px(68.));
+                if available.width < px(160.) || available.height < px(100.) {
+                    return None;
+                }
+                Some(Bounds::new(
+                    area.origin + point(px(12.), px(54.)),
+                    size(
+                        available.width.min(px(442.)),
+                        available.height.min(px(350.)),
+                    ),
+                ))
+            })?;
+            Some((bounds, display.id()))
         });
         if let Some((bounds, display)) = area {
             let item = entry.clone();
@@ -896,7 +898,7 @@ impl Picker {
                 window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             };
-            match cx.open_window(options, |w, cx| {
+            match window_pool::open(Role::ClipboardDetail, options, cx, |w, cx| {
                 app::apply_style(
                     w,
                     snip_platform::WindowStyle {
@@ -907,12 +909,13 @@ impl Picker {
                 Detail::open(
                     item,
                     size(bounds.size.width - px(22.), bounds.size.height - px(50.)),
+                    true,
                     w,
                     cx,
                 )
             }) {
-                Ok(window) => {
-                    self.popup = Some(window.into());
+                Ok((window, _)) => {
+                    self.popup = Some(window);
                     return;
                 }
                 Err(e) => tracing::warn!("预览窗口不可用：{e}"),
@@ -923,6 +926,7 @@ impl Picker {
             Detail::open(
                 entry,
                 size(w.viewport_size().width - px(22.), px(60.)),
+                false,
                 w,
                 cx,
             )
@@ -941,7 +945,7 @@ impl Picker {
         }
         let len = self.rows.len();
         match key.key.as_str() {
-            "escape" => w.remove_window(),
+            "escape" => self.escape(w, cx),
             "f3" if !event.is_held && !key.modifiers.control => self.pin(w, cx),
             "tab" => {
                 self.starred = !self.starred;
@@ -1004,7 +1008,6 @@ impl Picker {
 
         let mut row = div()
             .id(("clip", id))
-            .on_hover(cx.listener(move |v, over: &bool, w, cx| v.hover_row(id, *over, w, cx)))
             .w_full()
             .min_w_0()
             .h_flex()
@@ -1087,6 +1090,9 @@ impl Picker {
                             .child(entry.preview.clone()),
                     )
                     .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                        if v.preview_id != Some(id) {
+                            v.dismiss(cx);
+                        }
                         v.selected = Some(id);
                         v.search.update(cx, |s, cx| s.focus(w, cx));
                         if e.click_count() == 2 {
@@ -1100,7 +1106,29 @@ impl Picker {
         } else {
             "加入常用"
         };
+        let open = self.preview_id == Some(id);
+        let preview_tip = if open {
+            "收起预览 (Esc)"
+        } else {
+            "预览内容"
+        };
         row = row
+            .child(tipped(
+                ("preview-tip", id),
+                preview_tip,
+                Button::new(("preview", id))
+                    .small()
+                    .ghost()
+                    .selected(open)
+                    .disabled(self.busy)
+                    .icon(
+                        glyph(if open { "eye-off" } else { "eye" }, 15.)
+                            .when(open, |g| g.text_color(tint)),
+                    )
+                    .accessibility_label(preview_tip)
+                    .on_click(cx.listener(move |v, _, w, cx| v.toggle_preview(id, w, cx)))
+                    .debug_selector(move || format!("clip-preview-{id}")),
+            ))
             .child(tipped(
                 ("copy-tip", id),
                 "仅复制",
@@ -1154,7 +1182,13 @@ impl Picker {
     }
 }
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.search.read(cx).focus_handle(cx).is_focused(w);
+        let close_style = ButtonCustomVariant::new(cx)
+            .color(cx.theme().foreground.opacity(0.14))
+            .foreground(cx.theme().foreground)
+            .hover(cx.theme().danger.opacity(0.16))
+            .active(cx.theme().danger.opacity(0.28));
         let auto = cx.global::<Runtime>().config.quick_clip.auto_paste && self.target.is_some();
         let hint = if self.busy {
             "复制中…"
@@ -1196,8 +1230,8 @@ impl Render for Picker {
                 }),
             )
             .capture_action(
-                cx.listener(|_, _: &gpui_kit::component::input::Escape, w, cx| {
-                    w.remove_window();
+                cx.listener(|v, _: &gpui_kit::component::input::Escape, w, cx| {
+                    v.escape(w, cx);
                     cx.stop_propagation();
                 }),
             )
@@ -1226,19 +1260,51 @@ impl Render for Picker {
                         div().flex_1().min_w_0().child(
                             Input::new(&self.search)
                                 .small()
+                                .h(px(26.))
+                                .focus_bordered(false)
+                                .border_color(if focused {
+                                    cx.theme().primary.opacity(0.46)
+                                } else {
+                                    cx.theme().border
+                                })
+                                .bg(cx.theme().muted.opacity(0.50))
+                                .rounded(px(8.))
+                                .prefix(
+                                    glyph("search", 14.).text_color(cx.theme().muted_foreground),
+                                )
                                 .aria_label("搜索剪贴板")
-                                .cleanable(true),
+                                .when(!self.search.read(cx).value().is_empty(), |input| {
+                                    input.suffix(tipped(
+                                        "clear-filter-tip",
+                                        "清空搜索",
+                                        Button::new("clear-filter")
+                                            .debug_selector(|| "clip-clear-filter".into())
+                                            .xsmall()
+                                            .ghost()
+                                            .rounded(px(10.))
+                                            .icon(glyph("x", 12.))
+                                            .accessibility_label("清空搜索")
+                                            .on_click(cx.listener(|v, _, w, cx| {
+                                                v.search.update(cx, |s, cx| {
+                                                    s.clean(w, cx);
+                                                    s.focus(w, cx);
+                                                });
+                                            })),
+                                    ))
+                                }),
                         ),
                     )
                     .child(tipped(
                         "close-picker-tip",
-                        "关闭 (Esc)",
+                        "关闭快捷剪贴板",
                         Button::new("close-picker")
                             .small()
-                            .ghost()
-                            .icon(glyph("x", 15.))
+                            .size(px(24.))
+                            .custom(close_style)
+                            .rounded(px(20.))
+                            .icon(glyph("x", 14.))
                             .accessibility_label("关闭快捷剪贴板")
-                            .on_click(|_, w, _| w.remove_window()),
+                            .on_click(|_, w, cx| close_picker(w, cx)),
                     )),
             )
             .child(
@@ -1418,6 +1484,17 @@ mod tests {
         cx.simulate_input(window, "alpha");
         cx.run_until_parked();
         cx.update(|cx| assert_eq!(view.read(cx).rows.len(), 2));
+        let mut list = gpui_kit::VisualTestContext::from_window(window, cx);
+        list.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
+        let clear = list.debug_bounds("clip-clear-filter").unwrap().center();
+        list.simulate_click(clear, Default::default());
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(view.read(cx).rows.len(), 3));
+        cx.simulate_input(window, "alpha");
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(view.read(cx).rows.len(), 2));
         cx.simulate_keystrokes(window, "down");
         cx.update(|cx| assert_eq!(view.read(cx).selected, Some(1)));
         cx.update(|cx| {
@@ -1440,7 +1517,83 @@ mod tests {
         cx.update(|cx| assert!(window.update(cx, |_, _, _| {}).is_err()));
     }
     #[gpui_kit::test]
-    fn long_rows_fit_hover_and_scroll_to_last_item(cx: &mut TestAppContext) {
+    fn image_preview_resizes_and_toggles_without_closing_picker(cx: &mut TestAppContext) {
+        use gpui_kit::{MouseButton, VisualTestContext, px, size};
+        let (win, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            app::init_test_runtime(cx);
+            let mut shelf = Shelf::default();
+            shelf.record(
+                Content::Image(image::RgbaImage::new(480, 240)),
+                &Default::default(),
+                chrono::Utc::now(),
+            );
+            cx.set_global(Session {
+                shelf,
+                ..Default::default()
+            });
+            build(None, None, cx).unwrap()
+        });
+        cx.run_until_parked();
+        let mut list = VisualTestContext::from_window(win, cx);
+        list.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
+        let action = list.debug_bounds("clip-preview-1").unwrap().center();
+        list.simulate_click(action, Default::default());
+        cx.run_until_parked();
+        let handle = cx.update(|cx| view.read(cx).popup.unwrap());
+        let mut popup = VisualTestContext::from_window(handle, cx);
+        popup.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
+        let grip = popup.debug_bounds("clip-grip-se").unwrap().center();
+        let initial = popup.debug_bounds("clip-image").unwrap();
+        #[cfg(target_os = "macos")]
+        let before = popup.update(|w, _| w.bounds().size);
+        popup.simulate_mouse_down(grip, MouseButton::Left, Default::default());
+        popup.simulate_mouse_move(
+            grip - gpui_kit::point(px(30.), px(20.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        popup.simulate_mouse_up(grip, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            popup.update(|w, _| w.bounds().size),
+            size(before.width - px(30.), before.height - px(20.))
+        );
+        cx.simulate_window_resize(handle, size(px(590.), px(380.)));
+        popup.update(|w, cx| {
+            w.simulate_next_frame(cx);
+            let _ = w.draw(cx);
+        });
+        let resized = popup.debug_bounds("clip-image").unwrap();
+        assert!(
+            resized.size.width > initial.size.width && resized.size.height > initial.size.height
+        );
+        for corner in [
+            "clip-grip-nw",
+            "clip-grip-ne",
+            "clip-grip-sw",
+            "clip-grip-se",
+        ] {
+            let grip = popup.debug_bounds(corner).unwrap();
+            assert!(grip.left() >= px(0.) && grip.right() <= px(590.));
+            assert!(grip.top() >= px(0.) && grip.bottom() <= px(380.));
+        }
+        list.simulate_click(action, Default::default());
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(view.read(cx).preview_id, None);
+            assert!(handle.update(cx, |_, _, _| ()).is_err());
+            assert!(win.update(cx, |_, _, _| ()).is_ok());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn long_rows_require_manual_preview_and_scroll_to_last_item(cx: &mut TestAppContext) {
         use gpui_kit::{VisualTestContext, px};
         let (win, view) = cx.update(|cx| {
             gpui_kit::init(cx);
@@ -1486,6 +1639,18 @@ mod tests {
             w.simulate_next_frame(cx);
             let _ = w.draw(cx);
         });
+        cx.update(|cx| {
+            assert!(
+                view.read(cx).preview_id.is_none(),
+                "hover must not open previews"
+            )
+        });
+        let button = visual
+            .debug_bounds("clip-preview-64")
+            .expect("preview action")
+            .center();
+        visual.simulate_click(button, Default::default());
+        cx.run_until_parked();
         let preview = cx.update(|cx| view.read(cx).popup.expect("external preview"));
         let mut popup = VisualTestContext::from_window(preview, cx);
         popup.update(|w, cx| {
