@@ -1314,7 +1314,9 @@ pub fn save_image(image: Arc<image::RgbaImage>, cx: &App) {
             }
             if let Some(parent) = path.parent() {
                 cx.global_mut::<Runtime>().config.save_directory = parent.to_path_buf();
-                if let Err(error) = cx.global::<Runtime>().config.save(&Config::path()) {
+                if !crate::is_docs_demo()
+                    && let Err(error) = cx.global::<Runtime>().config.save(&Config::path())
+                {
                     status(cx, format!("保存位置记忆失败：{error}"));
                 }
             }
@@ -1343,6 +1345,9 @@ fn write_image_to(image: Arc<image::RgbaImage>, path: PathBuf, cx: &App) {
                     image.write_to(&mut data, image::ImageFormat::Png)?;
                 }
                 snip_core::config::atomic_write(&path, data.get_ref())?;
+                if crate::is_docs_demo() {
+                    return Ok(path);
+                }
                 let history_path = snip_core::history::History::path();
                 let mut history = snip_core::history::History::load(&history_path);
                 history.record(

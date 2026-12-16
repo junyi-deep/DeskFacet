@@ -403,6 +403,15 @@ impl PinView {
             }
         });
     }
+    fn save_as(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |v, cx| v.export(1, cx));
+        } else if let Some(animation) = &self.animation {
+            app::save_gif(animation.source.clone(), self.id, cx);
+        } else {
+            app::save_image(self.shown.clone(), cx);
+        }
+    }
     fn remove_toolbar(&mut self, cx: &mut App) -> bool {
         self.toolbar = None;
         crate::editor::hide_toolbar(self.id, cx)
@@ -874,6 +883,7 @@ fn pin_menu(menu: PopupMenu, owner: WeakEntity<PinView>, cx: &App) -> PopupMenu 
     };
     let border = view.read(cx).border_visible;
     let shadow = view.read(cx).frame_config(cx).shadow;
+    let pin_handle = view.read(cx).handle;
     let border_owner = owner.clone();
     let shadow_owner = owner.clone();
     let save_owner = owner.clone();
@@ -900,14 +910,14 @@ fn pin_menu(menu: PopupMenu, owner: WeakEntity<PinView>, cx: &App) -> PopupMenu 
             }),
     )
     .item(PopupMenuItem::new("另存为…").on_click(move |_, _, cx| {
-        let _ = save_owner.update(cx, |v, cx| {
-            if let Some(editor) = &v.editor {
-                editor.update(cx, |v, cx| v.export(1, cx));
-            } else if let Some(animation) = &v.animation {
-                app::save_gif(animation.source.clone(), v.id, cx);
-            } else {
-                app::save_image(v.shown.clone(), cx);
-            }
+        // GPUI uses the active window as the native dialog owner. The menu
+        // closes after this callback, cancelling any dialog it owns on Windows.
+        // Wait for dismissal and focus restoration on the pin's own surface.
+        let owner = save_owner.clone();
+        let _ = pin_handle.update(cx, |_, pin, _| {
+            pin.on_next_frame(move |_, cx| {
+                let _ = owner.update(cx, PinView::save_as);
+            });
         });
     }))
     .separator()
@@ -1447,6 +1457,43 @@ mod tests {
             assert!(cx.global::<super::PinMenuWindow>().0.is_none());
             assert_eq!(cx.active_window(), Some(window));
         });
+    }
+
+    #[gpui_kit::test]
+    fn save_as_waits_for_menu_dismissal_and_uses_the_pin_window(cx: &mut TestAppContext) {
+        setup(cx);
+        let (window, view) = pin(cx, 1, false);
+        cx.update(|cx| {
+            window
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |v, cx| v.open_menu(point(px(5.), px(5.)), w, cx));
+                })
+                .unwrap();
+        });
+        let menu = cx.update(|cx| {
+            let handle = cx.global::<super::PinMenuWindow>().0.unwrap().1;
+            handle
+                .update(cx, |_, w, cx| {
+                    w.activate_window();
+                    let _ = w.draw(cx);
+                })
+                .unwrap();
+            handle
+        });
+        cx.simulate_keystrokes(menu, "down down down enter");
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_new_path());
+        cx.update(|cx| {
+            assert!(cx.global::<super::PinMenuWindow>().0.is_none());
+            assert_eq!(cx.active_window(), Some(window));
+            window
+                .update(cx, |_, w, cx| w.simulate_next_frame(cx))
+                .unwrap();
+        });
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        cx.update(|cx| assert!(cx.global::<Runtime>().pins.contains_key(&1)));
     }
 
     #[gpui_kit::test]
