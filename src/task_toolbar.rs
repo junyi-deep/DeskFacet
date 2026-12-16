@@ -933,7 +933,11 @@ impl Render for TaskToolbar {
         } else {
             ("长截图", "等待采集".into())
         };
-        let mut controls = div().h_flex().items_center().gap_1().flex_wrap();
+        let mut controls = div()
+            .h_flex()
+            .items_center()
+            .gap(crate::ui::spacing(cx, 4., 2.))
+            .flex_wrap();
         controls = controls.child(crate::overlay::mode_buttons(
             self.mode(),
             self.locked(),
@@ -953,7 +957,7 @@ impl Render for TaskToolbar {
         let adjust = div()
             .h_flex()
             .items_center()
-            .gap_1()
+            .gap(crate::ui::spacing(cx, 4., 2.))
             .child(tipped(
                 "less-tip",
                 less,
@@ -1392,11 +1396,11 @@ struct CaptureFrame(Option<AnyWindowHandle>);
 impl Global for CaptureFrame {}
 struct RegionFrame;
 impl Render for RegionFrame {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .border_2()
-            .border_color(rgb(crate::ui::IMAGE_FOCUS))
+            .border_color(cx.theme().primary)
             .bg(transparent_black())
     }
 }

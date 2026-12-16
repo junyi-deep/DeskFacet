@@ -35,7 +35,7 @@ macOS 屏幕录制采用 CGPreflightScreenCaptureAccess 快速预检，未确认
 
 Windows 使用 OS 剪贴板、窗口样式与消息 / 原生截图；不绕过受保护窗口或 UIPI。OCR 需要系统对应语言支持，不可用时提示安装语言包。macOS Spaces / 全屏置顶行为受系统限制，不能保证覆盖安全屏幕。
 
-CI 仅配置 windows-2022 AMD64 和 macos-15 ARM64，并在任务中断言真实 CPU 架构。公开仓库已创建；v0.0.1 的 Windows AMD64 / macOS ARM64 原生 CI 编译、Clippy、单元测试、Release 和打包已通过，不能替代真实桌面交互。
+CI 仅配置 windows-2022 AMD64 和 macos-26 ARM64，并在任务中断言真实 CPU 架构。公开仓库已创建；v0.0.1 的 Windows AMD64 / macOS ARM64 原生 CI 编译、Clippy、单元测试、Release 和打包已通过，不能替代真实桌面交互。
 
 0.1.1 桌面实测：当前应用包能抓取全屏并进入原位标注；系统设置的 DeskFacet 录屏开关为 on（只读取，未修改）。通过诊断事件实际显示原生权限消息框，点击后打开正确的「录屏与系统录音」设置页。没有撤销用户权限来模拟真实拒绝；SCK 回退是否触发应以调试日志区分。编号、头宽尾细箭头、选择框 / 滚轮、图片内中文输入与提交已在 macOS 桌面观察。Windows 仍仅平台模块类型检查，未运行 GUI。
 

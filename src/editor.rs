@@ -1315,7 +1315,7 @@ impl EditorView {
                 .pointer
                 .is_some_and(|p| self.geometry_handle_at(p + self.origin).is_some())
     }
-    fn cursor_indicator(&self) -> Option<AnyElement> {
+    fn cursor_indicator(&self, accent: Hsla) -> Option<AnyElement> {
         let p = self.pointer?;
         if self.text_anchor.is_some()
             || (self.tool == Tool::Select || self.tool.is_text())
@@ -1325,7 +1325,7 @@ impl EditorView {
             return None;
         }
         let radius = (self.width * 2. + 4.) * self.scale;
-        let base = div().absolute().text_color(rgb(0x1688ff));
+        let base = div().absolute().text_color(accent);
         Some(
             if matches!(self.tool, Tool::Mosaic | Tool::Blur | Tool::Eraser) {
                 let radius = radius.max(4.);
@@ -1334,7 +1334,7 @@ impl EditorView {
                     .size(px(radius * 2.))
                     .border_1()
                     .border_color(rgb(0xffffff))
-                    .bg(rgba(0x1688ff15))
+                    .bg(accent.opacity(0.09))
                     .rounded_full()
                     .child(
                         div()
@@ -2183,7 +2183,7 @@ impl EditorView {
             .on_children_prepainted(row_measure(0))
             .id("annotation-tools-strip")
             .h_flex()
-            .gap(px(1.))
+            .gap(design::spacing(cx, 1., 0.))
             .w_full()
             .justify_start()
             .flex_nowrap()
@@ -2217,7 +2217,9 @@ impl EditorView {
                         cx.stop_propagation();
                         cx.notify();
                     }))
-                    .child(
+                    .child(crate::ui::tipped(
+                        "move-annotation-toolbar-tip",
+                        "拖动工具栏，或用方向键移动",
                         Button::new("move-annotation-toolbar")
                             .small()
                             .compact()
@@ -2225,9 +2227,8 @@ impl EditorView {
                             .ghost()
                             .tab_stop(true)
                             .accessibility_label("移动标注工具栏")
-                            .tooltip("拖动工具栏，或用方向键移动")
                             .icon(Icon::default().path("icons/grip-vertical.svg")),
-                    ),
+                    )),
             );
         if matches!(self.host, EditorHost::Capture) {
             strip = strip.child(crate::overlay::mode_buttons(
@@ -2253,7 +2254,22 @@ impl EditorView {
             ) {
                 strip = strip.child(design::divider(cx));
             }
-            strip = strip.child(
+            strip = strip.child(crate::ui::tipped(
+                ("tool-tip", i),
+                if tool == Tool::Number {
+                    format!("{label} [{shortcut}] · 下一个 {}", self.next_number)
+                } else if tool == Tool::Text {
+                    let submit = if cfg!(target_os = "macos") {
+                        "⌘"
+                    } else {
+                        "Ctrl"
+                    };
+                    format!("{label} [{shortcut}] · 回车换行，{submit}+Enter 完成")
+                } else if tool == Tool::Watermark {
+                    format!("{label} [{shortcut}] · 回车居中放置，或点击图片定位")
+                } else {
+                    format!("{label} [{shortcut}]")
+                },
                 Button::new(("tool", i))
                     .small()
                     .compact()
@@ -2267,7 +2283,7 @@ impl EditorView {
                             .flex()
                             .justify_center()
                             .items_center()
-                            .child(tool_icon(tool).size(px(14.)))
+                            .child(tool_icon(tool).size(px(16.)))
                             .child(
                                 div()
                                     .absolute()
@@ -2280,20 +2296,6 @@ impl EditorView {
                             ),
                     )
                     .accessibility_label(label)
-                    .tooltip(if tool == Tool::Number {
-                        format!("{label} [{shortcut}] · 下一个 {}", self.next_number)
-                    } else if tool == Tool::Text {
-                        let submit = if cfg!(target_os = "macos") {
-                            "⌘"
-                        } else {
-                            "Ctrl"
-                        };
-                        format!("{label} [{shortcut}] · 回车换行，{submit}+Enter 完成")
-                    } else if tool == Tool::Watermark {
-                        format!("{label} [{shortcut}] · 回车居中放置，或点击图片定位")
-                    } else {
-                        format!("{label} [{shortcut}]")
-                    })
                     .selected(
                         (self.tool == tool
                             || tool == Tool::Rectangle
@@ -2317,7 +2319,7 @@ impl EditorView {
                         }
                         cx.notify();
                     })),
-            );
+            ));
         }
         let actions = [
             ("撤销", "undo"),
@@ -2340,7 +2342,9 @@ impl EditorView {
             if name == "ocr" {
                 let observer = cx.entity().downgrade();
                 let profiles = modes.profiles.clone();
-                strip = strip.child(
+                strip = strip.child(crate::ui::tipped(
+                    "ocr-mode-tip",
+                    "选择 OCR 识别模式",
                     Button::new("ocr-mode")
                         .xsmall()
                         .ghost()
@@ -2376,9 +2380,28 @@ impl EditorView {
                                 });
                             });
                         }),
-                );
+                ));
             }
-            strip = strip.child(
+            strip = strip.child(crate::ui::tipped(
+                ("action-tip", i),
+                format!(
+                    "{} ({})",
+                    if name == "ocr" && self.ocr_scanning {
+                        "取消识别"
+                    } else {
+                        label
+                    },
+                    match name {
+                        "undo" => design::shortcut("Z", "⌘Z"),
+                        "redo" => design::shortcut("Shift+Z", "⇧⌘Z"),
+                        "save" => design::shortcut("S", "⌘S"),
+                        "copy" => design::shortcut("C", "⌘C"),
+                        "close" => "Esc".into(),
+                        "done" => "Space".into(),
+                        "ocr" => "O".into(),
+                        _ => "P".into(),
+                    }
+                ),
                 Button::new(("action", i))
                     .small()
                     .flex_shrink_0()
@@ -2394,24 +2417,6 @@ impl EditorView {
                     } else {
                         label
                     })
-                    .tooltip(format!(
-                        "{} ({})",
-                        if name == "ocr" && self.ocr_scanning {
-                            "取消识别"
-                        } else {
-                            label
-                        },
-                        match name {
-                            "undo" => design::shortcut("Z", "⌘Z"),
-                            "redo" => design::shortcut("Shift+Z", "⇧⌘Z"),
-                            "save" => design::shortcut("S", "⌘S"),
-                            "copy" => design::shortcut("C", "⌘C"),
-                            "close" => "Esc".into(),
-                            "done" => "Space".into(),
-                            "ocr" => "O".into(),
-                            _ => "P".into(),
-                        }
-                    ))
                     .on_click(cx.listener(move |v, _, w, cx| {
                         match name {
                             "undo" => {
@@ -2435,7 +2440,7 @@ impl EditorView {
                         }
                         cx.notify();
                     })),
-            );
+            ));
         }
         let width = placement.width;
         let has_options =
@@ -2462,7 +2467,7 @@ impl EditorView {
                 .on_children_prepainted(row_measure(1))
                 .id("annotation-options")
                 .h_flex()
-                .gap_1()
+                .gap(design::spacing(cx, 4., 2.))
                 .items_center()
                 .justify_start()
                 .flex_nowrap()
@@ -2517,7 +2522,9 @@ impl EditorView {
             }
             if self.tool == Tool::Number {
                 options = options
-                    .child(
+                    .child(crate::ui::tipped(
+                        "number-minus-tip",
+                        "减小下一个序号",
                         Button::new("number-minus")
                             .xsmall()
                             .flex_shrink_0()
@@ -2528,13 +2535,15 @@ impl EditorView {
                                 v.remember(cx);
                                 cx.notify();
                             })),
-                    )
+                    ))
                     .child(
                         div()
                             .text_xs()
                             .child(format!("下一个 {}", self.next_number)),
                     )
-                    .child(
+                    .child(crate::ui::tipped(
+                        "number-plus-tip",
+                        "增大下一个序号",
                         Button::new("number-plus")
                             .xsmall()
                             .flex_shrink_0()
@@ -2545,21 +2554,26 @@ impl EditorView {
                                 v.remember(cx);
                                 cx.notify();
                             })),
-                    );
+                    ));
             }
             options = options.when(
                 self.option_tool() != Tool::Watermark || self.watermark.image.is_none(),
                 |options| {
-                    options.child(
+                    options.child(design::tipped(
+                        "ink-tip",
+                        "选择标注颜色",
                         ColorPicker::new(&self.color_picker)
                             .small()
                             .accessibility_label("标注颜色"),
-                    )
+                    ))
                 },
             );
             options = options
-                .child(
+                .child(crate::ui::tipped(
+                    "size-minus-tip",
+                    "减小字号或线宽",
                     Button::new("size-minus")
+                        .accessibility_label("减小字号或线宽")
                         .xsmall()
                         .flex_shrink_0()
                         .label("−")
@@ -2567,7 +2581,7 @@ impl EditorView {
                             v.set_size(v.display_size() - 1., cx);
                             v.sync_size(w, cx);
                         })),
-                )
+                ))
                 .child(
                     div().w(px(64.)).child(
                         Input::new(&self.size_input)
@@ -2576,8 +2590,11 @@ impl EditorView {
                             .aria_label("字体大小 / 线宽像素"),
                     ),
                 )
-                .child(
+                .child(crate::ui::tipped(
+                    "size-plus-tip",
+                    "增大字号或线宽",
                     Button::new("size-plus")
+                        .accessibility_label("增大字号或线宽")
                         .xsmall()
                         .flex_shrink_0()
                         .label("+")
@@ -2585,7 +2602,7 @@ impl EditorView {
                             v.set_size(v.display_size() + 1., cx);
                             v.sync_size(w, cx);
                         })),
-                )
+                ))
                 .on_scroll_wheel(cx.listener(|v, e: &ScrollWheelEvent, w, cx| {
                     v.set_size(
                         v.display_size() + f32::from(e.delta.pixel_delta(px(20.)).y).signum(),
@@ -2596,17 +2613,18 @@ impl EditorView {
                 }));
             if self.option_tool() == Tool::Watermark {
                 options = options
-                    .child(
+                    .child(crate::ui::tipped(
+                        "watermark-image-tip",
+                        "导入或替换水印图片",
                         Button::new("watermark-image")
                             .xsmall()
                             .flex_shrink_0()
                             .icon(Icon::default().path("icons/image.svg"))
-                            .tooltip("导入或替换水印图片")
                             .accessibility_label("导入或替换水印图片")
                             .selected(self.watermark.image.is_some())
                             .disabled(self.choosing_watermark_image)
                             .on_click(cx.listener(|v, _, w, cx| v.choose_watermark_image(w, cx))),
-                    )
+                    ))
                     .child(
                         div().w(px(165.)).flex_shrink_0().child(
                             Input::new(&self.watermark_input)
@@ -2651,16 +2669,17 @@ impl EditorView {
                     ]
                 };
                 for (i, (label, tool)) in variants.into_iter().enumerate() {
-                    options = options.child(
+                    options = options.child(crate::ui::tipped(
+                        ("variant-tip", i),
+                        label,
                         Button::new(("variant", i))
                             .xsmall()
                             .flex_shrink_0()
                             .icon(tool_icon(tool))
-                            .tooltip(label)
                             .accessibility_label(label)
                             .selected(self.tool == tool)
                             .on_click(cx.listener(move |v, _, w, cx| v.choose_tool(tool, w, cx))),
-                    );
+                    ));
                 }
             }
             if self.option_tool() == Tool::Arrow {
@@ -2859,7 +2878,9 @@ impl EditorView {
                             .h_flex()
                             .gap_1()
                             .flex_shrink_0()
-                            .child(
+                            .child(crate::ui::tipped(
+                                "ocr-language-tip",
+                                "切换代码高亮语言",
                                 Button::new("ocr-language")
                                     .xsmall()
                                     .ghost()
@@ -2869,7 +2890,6 @@ impl EditorView {
                                         ocr_text::label(language)
                                     })
                                     .accessibility_label("代码高亮语言")
-                                    .tooltip("切换代码高亮语言")
                                     .dropdown_menu(move |mut menu, _, _| {
                                         for &(mode, label) in ocr_text::LANGUAGES {
                                             let editor = editor.clone();
@@ -2895,59 +2915,64 @@ impl EditorView {
                                             });
                                         });
                                     }),
-                            )
-                            .child(
+                            ))
+                            .child(crate::ui::tipped(
+                                "ocr-line-numbers-tip",
+                                "显示或隐藏行号",
                                 Button::new("ocr-line-numbers")
                                     .xsmall()
                                     .ghost()
                                     .icon(Icon::new(gpui_kit::assets::IconName::ListOrdered))
                                     .selected(self.ocr_line_numbers)
                                     .accessibility_label("显示行号")
-                                    .tooltip("显示或隐藏行号")
                                     .on_click(
                                         cx.listener(|v, _, w, cx| v.toggle_ocr_line_numbers(w, cx)),
                                     ),
-                            )
-                            .child(
+                            ))
+                            .child(crate::ui::tipped(
+                                "ocr-wrap-tip",
+                                "开启或关闭自动换行",
                                 Button::new("ocr-wrap")
                                     .xsmall()
                                     .ghost()
                                     .icon(Icon::new(gpui_kit::assets::IconName::TextWrap))
                                     .selected(self.ocr_wrap)
                                     .accessibility_label("自动换行")
-                                    .tooltip("开启或关闭自动换行")
                                     .on_click(cx.listener(|v, _, w, cx| v.toggle_ocr_wrap(w, cx))),
-                            )
-                            .child(
+                            ))
+                            .child(crate::ui::tipped(
+                                "ocr-format-tip",
+                                "按所选语言格式化",
                                 Button::new("ocr-format")
                                     .xsmall()
                                     .ghost()
                                     .icon(Icon::new(gpui_kit::assets::IconName::Braces))
                                     .disabled(empty || syntax == "plaintext")
                                     .accessibility_label("格式化代码")
-                                    .tooltip("按所选语言格式化")
                                     .on_click(cx.listener(|v, _, w, cx| v.format_ocr(w, cx))),
-                            )
-                            .child(
+                            ))
+                            .child(crate::ui::tipped(
+                                "ocr-tsv-tip",
+                                "从原始识别结果复制表格 TSV",
                                 Button::new("ocr-tsv")
                                     .xsmall()
                                     .ghost()
                                     .disabled(self.ocr_text.trim().is_empty())
                                     .icon(Icon::new(gpui_kit::assets::IconName::Grid2x2))
                                     .accessibility_label("复制表格 TSV")
-                                    .tooltip("从原始识别结果复制表格 TSV")
                                     .on_click(cx.listener(|v, _, _, cx| v.copy_ocr(true, cx))),
-                            )
-                            .child(
+                            ))
+                            .child(crate::ui::tipped(
+                                "ocr-copy-tip",
+                                "复制识别结果",
                                 Button::new("ocr-copy")
                                     .xsmall()
                                     .ghost()
                                     .disabled(empty)
                                     .icon(action_icon("copy"))
                                     .accessibility_label("复制识别结果")
-                                    .tooltip("复制识别结果")
                                     .on_click(cx.listener(|v, _, _, cx| v.copy_ocr(false, cx))),
-                            ),
+                            )),
                     ),
             )
             .child(
@@ -3029,6 +3054,7 @@ impl EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = cx.theme().primary;
         if !toast_preferences(cx).0 {
             self.toast_visible = false;
         }
@@ -3187,8 +3213,7 @@ impl Render for EditorView {
                         size((a.x - b.x).abs(), (a.y - b.y).abs()),
                     );
                     window.paint_quad(
-                        outline(frame, rgb(design::IMAGE_FOCUS), BorderStyle::Solid)
-                            .border_widths(px(1.)),
+                        outline(frame, accent, BorderStyle::Solid).border_widths(px(1.)),
                     );
                 }
                 if !selected_handles.is_empty() {
@@ -3200,7 +3225,7 @@ impl Render for EditorView {
                                 rgb(design::IMAGE_HANDLE),
                             )
                             .border_widths(px(1.))
-                            .border_color(rgb(design::IMAGE_FOCUS)),
+                            .border_color(accent),
                         );
                     }
                 }
@@ -3280,7 +3305,7 @@ impl Render for EditorView {
                             .child(a.text.clone())
                     }),
             )
-            .children(self.cursor_indicator())
+            .children(self.cursor_indicator(accent))
             .children(self.text_anchor.map(|p| {
                 let value = self.text.read(cx).value();
                 let measured = self.inline_text_size(value.as_str(), self.width);
@@ -3316,7 +3341,7 @@ impl Render for EditorView {
                             .w(outline_width)
                             .h(frame_height)
                             .border_1()
-                            .border_color(rgb(design::IMAGE_FOCUS)),
+                            .border_color(accent),
                     )
                     .capture_action(cx.listener(
                         |v, action: &gpui_kit::component::input::Enter, w, cx| {
@@ -3355,23 +3380,26 @@ impl Render for EditorView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(
-                            div()
-                                .absolute()
-                                .h(px(2.))
-                                .w_full()
-                                .bg(rgb(design::IMAGE_FOCUS))
-                                .with_animation(
-                                    ("ocr-scan", self.ocr_request as usize),
-                                    Animation::new(std::time::Duration::from_millis(1350))
-                                        .repeat()
-                                        .with_max_fps(30.),
-                                    move |line, t| {
-                                        line.top(px(h * t))
-                                            .opacity(0.45 + 0.45 * (std::f32::consts::PI * t).sin())
-                                    },
-                                ),
-                        )
+                        .when(!cx.reduce_motion(), |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .h(px(2.))
+                                    .w_full()
+                                    .bg(accent)
+                                    .with_animation(
+                                        ("ocr-scan", self.ocr_request as usize),
+                                        Animation::new(std::time::Duration::from_millis(1350))
+                                            .repeat()
+                                            .with_max_fps(30.),
+                                        move |line, t| {
+                                            line.top(px(h * t)).opacity(
+                                                0.45 + 0.45 * (std::f32::consts::PI * t).sin(),
+                                            )
+                                        },
+                                    ),
+                            )
+                        })
                         .child(design::image_label().px_3().py_1().child("正在识别文字…")),
                 )
             })
@@ -3415,78 +3443,82 @@ impl EventEmitter<CaptureMode> for EditorView {}
 #[inline(never)]
 fn arrow_style_button(current: ArrowStyle, editor: WeakEntity<EditorView>, cx: &App) -> AnyElement {
     let observer = editor.clone();
-    Button::new("arrow-style-menu")
-        .xsmall()
-        .child(arrow_preview(current, cx.theme().foreground))
-        .accessibility_label("选择箭头样式")
-        .tooltip("选择箭头样式")
-        .dropdown_menu(move |menu, _, _| {
-            let mut menu = menu;
-            for (label, style) in [
-                ("燕尾", ArrowStyle::Swallow),
-                ("实心三角", ArrowStyle::TriangleFilled),
-                ("空心三角", ArrowStyle::TriangleHollow),
-                ("实心圆点", ArrowStyle::CircleFilled),
-                ("空心圆点", ArrowStyle::CircleHollow),
-                ("实心菱形", ArrowStyle::DiamondFilled),
-                ("空心菱形", ArrowStyle::DiamondHollow),
-                ("头尾等宽", ArrowStyle::Uniform),
-                ("头宽尾细", ArrowStyle::HeadWide),
-                ("头细尾宽", ArrowStyle::TailWide),
-            ] {
-                let editor = editor.clone();
-                menu = menu.item(
-                    PopupMenuItem::element(move |_, cx| {
-                        let active = style == current;
-                        div()
-                            .id(label)
-                            .h_flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(86.))
-                            .h(px(22.))
-                            .tooltip(move |w, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)
-                            })
-                            .child(arrow_preview(
-                                style,
-                                if active {
-                                    cx.theme().primary
-                                } else {
-                                    cx.theme().foreground
-                                },
-                            ))
-                    })
-                    .checked(style == current)
-                    .on_click(move |_, _, cx| {
-                        let _ = editor.update(cx, |v, cx| {
-                            v.arrow_style = style;
-                            v.remember_fields(cx, 4);
-                            if let Some(i) = v.selected.filter(|i| {
-                                *i < v.doc.objects.len() && v.doc.objects[*i].tool == Tool::Arrow
-                            }) {
-                                v.doc.checkpoint();
-                                v.doc.objects[i].arrow_style = style;
-                                v.refresh(cx);
-                            }
-                            cx.notify();
-                        });
-                    }),
-                );
-            }
-            menu
-        })
-        .on_open_change(move |open, _, cx| {
-            let editor = observer.clone();
-            let open = *open;
-            cx.defer(move |cx| {
-                let _ = editor.update(cx, |v, cx| {
-                    v.popup_open = open;
-                    cx.notify();
+    crate::ui::tipped(
+        "arrow-style-menu-tip",
+        "选择箭头样式",
+        Button::new("arrow-style-menu")
+            .xsmall()
+            .child(arrow_preview(current, cx.theme().foreground))
+            .accessibility_label("选择箭头样式")
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu;
+                for (label, style) in [
+                    ("燕尾", ArrowStyle::Swallow),
+                    ("实心三角", ArrowStyle::TriangleFilled),
+                    ("空心三角", ArrowStyle::TriangleHollow),
+                    ("实心圆点", ArrowStyle::CircleFilled),
+                    ("空心圆点", ArrowStyle::CircleHollow),
+                    ("实心菱形", ArrowStyle::DiamondFilled),
+                    ("空心菱形", ArrowStyle::DiamondHollow),
+                    ("头尾等宽", ArrowStyle::Uniform),
+                    ("头宽尾细", ArrowStyle::HeadWide),
+                    ("头细尾宽", ArrowStyle::TailWide),
+                ] {
+                    let editor = editor.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, cx| {
+                            let active = style == current;
+                            div()
+                                .id(label)
+                                .h_flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(86.))
+                                .h(px(22.))
+                                .tooltip(move |w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)
+                                })
+                                .child(arrow_preview(
+                                    style,
+                                    if active {
+                                        cx.theme().primary
+                                    } else {
+                                        cx.theme().foreground
+                                    },
+                                ))
+                        })
+                        .checked(style == current)
+                        .on_click(move |_, _, cx| {
+                            let _ = editor.update(cx, |v, cx| {
+                                v.arrow_style = style;
+                                v.remember_fields(cx, 4);
+                                if let Some(i) = v.selected.filter(|i| {
+                                    *i < v.doc.objects.len()
+                                        && v.doc.objects[*i].tool == Tool::Arrow
+                                }) {
+                                    v.doc.checkpoint();
+                                    v.doc.objects[i].arrow_style = style;
+                                    v.refresh(cx);
+                                }
+                                cx.notify();
+                            });
+                        }),
+                    );
+                }
+                menu
+            })
+            .on_open_change(move |open, _, cx| {
+                let editor = observer.clone();
+                let open = *open;
+                cx.defer(move |cx| {
+                    let _ = editor.update(cx, |v, cx| {
+                        v.popup_open = open;
+                        cx.notify();
+                    });
                 });
-            });
-        })
-        .into_any_element()
+            }),
+    )
+    .into_any_element()
 }
 
 fn arrow_preview(style: ArrowStyle, ink: Hsla) -> impl IntoElement {

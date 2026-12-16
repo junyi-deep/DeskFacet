@@ -499,7 +499,7 @@ impl Overlay {
                         .inset(px(2.))
                         .bg(rgb(design::IMAGE_HANDLE))
                         .border_1()
-                        .border_color(rgb(design::IMAGE_FOCUS)),
+                        .border_color(cx.theme().primary),
                 )
                 .on_mouse_down(
                     MouseButton::Left,
@@ -624,6 +624,7 @@ impl Render for Overlay {
         let (_, _, width, height) =
             r.pixel_bounds(self.display.map.pixel_width, self.display.map.pixel_height);
         let guide = format!("{width} × {height} px");
+        let accent = cx.theme().primary;
         let mut root = div()
             .id("capture-overlay")
             .track_focus(&self.focus)
@@ -661,7 +662,7 @@ impl Render for Overlay {
                                     point(px(ui.x), px(ui.y)),
                                     size(px(ui.width), px(ui.height)),
                                 ),
-                                rgb(design::IMAGE_FOCUS),
+                                accent,
                                 BorderStyle::Solid,
                             ));
                         }
@@ -914,7 +915,7 @@ impl Render for Overlay {
                 .items_center()
                 .justify_end()
                 .flex_wrap()
-                .gap_1()
+                .gap(design::spacing(cx, 4., 2.))
                 .child(mode_buttons(self.mode, false, cx, Self::change_mode))
                 .child(design::divider(cx));
             if setup {

@@ -2,7 +2,11 @@ use crate::{
     app::{self, Event, Runtime},
     editor::{EditorHost, EditorView},
 };
-use gpui_kit::{component::menu::*, prelude::*, *};
+use gpui_kit::{
+    component::{ActiveTheme, menu::*},
+    prelude::*,
+    *,
+};
 use image::RgbaImage;
 use snip_core::{annotation::Document, geometry::ImageTransform};
 use std::sync::Arc;
@@ -666,6 +670,7 @@ impl Render for PinView {
         self.update_display_texture(window, cx);
         let config = self.frame_config(cx);
         let margin = config.margin();
+        let accent = cx.theme().primary.to_rgb();
         let border = config.color().unwrap_or(0x1688ff);
         let selected = self.is_selected(window, cx);
         let highlighted = self.highlighted;
@@ -697,11 +702,7 @@ impl Render for PinView {
                                             (bounds.size.height - thickness).max(px(0.)),
                                         ),
                                     ),
-                                    rgb(if highlighted {
-                                        crate::ui::IMAGE_FOCUS
-                                    } else {
-                                        border
-                                    }),
+                                    if highlighted { accent } else { rgb(border) },
                                     BorderStyle::Solid,
                                 )
                                 .border_widths(thickness),

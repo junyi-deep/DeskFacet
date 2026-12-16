@@ -45,7 +45,7 @@ jobs:
           assert run['event'] == 'push' and run['head_branch'] == tag
           jobs = api(f'actions/runs/{run_id}/jobs?per_page=100')['jobs']
           expected = {'desktop (windows-2022, x86_64-pc-windows-msvc, win-amd64)',
-                      'desktop (macos-15, aarch64-apple-darwin, macos-arm64)'}
+                      'desktop (macos-26, aarch64-apple-darwin, macos-arm64)'}
           assert {j['name'] for j in jobs if j['conclusion'] == 'success'} >= expected
           print('Verified tag commit and both desktop builds:', ref['sha'])
           PY

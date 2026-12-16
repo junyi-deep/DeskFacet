@@ -11,7 +11,7 @@
 - [windows-rs](https://github.com/microsoft/windows-rs)：0.62；原生窗口属性、消息、WinRT SoftwareBitmap / Windows.Media.Ocr。
 - v0.0.3 读取实际 objc2 绑定的 SCContentFilter / SCScreenshotManager / sourceRect（逻辑点）和 CoreGraphics bitmap API；[Apple 过滤器说明](https://developer.apple.com/documentation/screencapturekit/sccontentfilter)。Windows [WDA_EXCLUDEFROMCAPTURE](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity) 的下界为 Windows 10 2004。横 / 纵滚动交互参考 [Snagit 公开说明](https://www.techsmith.com/snagit/features/screenshot-website/)，独立实现图像注册，未复用其代码或资源。
 - 图像 / 编码：image 0.25、tiny-skia 0.11、fontdue 0.9.5、gif 0.14；配置 serde / TOML；日志 tracing；具体解析版本和许可正文收录在打包生成的 `THIRD_PARTY_NOTICES.txt`。
-- [GitHub runner 官方表](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)：macos-15 对应 ARM64，任务中另行断言 uname / Rust host，避免误用 Intel runner。
+- [GitHub runner 官方表](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)：macos-26 对应 ARM64，任务中另行断言 uname / Rust host，避免误用 Intel runner。
 
 Snipaste 行为参考 [公开入门文档](https://github.com/Snipaste/feedback/wiki/Getting-Started) 与 [FAQ](https://www.snipaste.com/faq.html)。仅确认公开说明的截图、缩放、透明度、隐藏和穿透行为；未对专有二进制做逆向，未复制代码、商标、图标或图片资源。新的图标、数据模型、窗口适配均独立实现；不宣称与 Snipaste 所有细节完全一致。
 

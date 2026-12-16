@@ -7,6 +7,34 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorScheme {
+    #[default]
+    Silver,
+    Jade,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub scheme: ColorScheme,
+    /// None follows the palette as it changes across light and dark modes.
+    pub accent: Option<String>,
+    pub compact: bool,
+    pub reduce_motion: bool,
+}
+
+impl Appearance {
+    pub fn accent_rgb(&self) -> Option<u32> {
+        let hex = self.accent.as_deref()?.strip_prefix('#')?;
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(hex, 16).ok()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -14,6 +42,7 @@ pub struct Config {
     pub launch_at_login: bool,
     pub show_settings_on_start: bool,
     pub theme: String,
+    pub appearance: Appearance,
     pub save_directory: PathBuf,
     pub format: String,
     pub history_limit: usize,
@@ -217,6 +246,7 @@ impl Default for Config {
             launch_at_login: true,
             show_settings_on_start: true,
             theme: "system".into(),
+            appearance: Appearance::default(),
             save_directory: dirs::picture_dir()
                 .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")))
                 .join("DeskFacet"),
@@ -301,6 +331,10 @@ impl Config {
         ensure!(
             ["system", "light", "dark"].contains(&self.theme.as_str()),
             "未知主题"
+        );
+        ensure!(
+            self.appearance.accent.is_none() || self.appearance.accent_rgb().is_some(),
+            "强调色须为 #RRGGBB"
         );
         ensure!(
             self.trail.width.is_finite() && (1.0..=60.0).contains(&self.trail.width),
@@ -519,5 +553,41 @@ mod tests {
         c.hotkeys.remove("ocr");
         c.gif.fps = 120;
         assert!(c.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+
+    #[test]
+    fn old_configs_inherit_silver_and_keep_existing_mode() {
+        let c: Config = toml::from_str("theme = 'dark'").unwrap();
+        assert_eq!(c.theme, "dark");
+        assert_eq!(c.appearance, Appearance::default());
+        assert_eq!(c.appearance.scheme, ColorScheme::Silver);
+        assert!(c.appearance.accent.is_none());
+        assert!(!c.appearance.compact && !c.appearance.reduce_motion);
+    }
+
+    #[test]
+    fn appearance_roundtrips_and_rejects_invalid_colors() {
+        let mut c = Config {
+            appearance: Appearance {
+                scheme: ColorScheme::Jade,
+                accent: Some("#6b43E2".into()),
+                compact: true,
+                reduce_motion: true,
+            },
+            ..Config::default()
+        };
+        c.validate().unwrap();
+        let restored: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+        assert_eq!(restored.appearance, c.appearance);
+        assert_eq!(restored.appearance.accent_rgb(), Some(0x6b43e2));
+        for bad in ["#", "#+12345", "#ff00gg", "#12345600", "123456", "#中文"] {
+            c.appearance.accent = Some(bad.into());
+            assert!(c.validate().is_err());
+        }
     }
 }

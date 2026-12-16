@@ -393,6 +393,7 @@ struct Picker {
     target: Option<PasteTarget>,
     starred: bool,
     selected: Option<u64>,
+    hovered: Option<u64>,
     rows: Vec<Arc<Entry>>,
     thumbnails: HashMap<u64, Arc<RenderImage>>,
     scroll: UniformListScrollHandle,
@@ -459,6 +460,7 @@ impl Picker {
             target,
             starred: false,
             selected: None,
+            hovered: None,
             rows: Vec::new(),
             thumbnails: HashMap::new(),
             scroll: UniformListScrollHandle::new(),
@@ -474,6 +476,7 @@ impl Picker {
     }
     fn refresh(&mut self, reset: bool, cx: &mut Context<Self>) {
         self.dismiss(cx);
+        self.hovered = None;
         let shelf = &cx.global::<Session>().shelf;
         let list: Box<dyn Iterator<Item = &Arc<Entry>>> = if self.starred {
             Box::new(shelf.favorites.iter())
@@ -774,7 +777,7 @@ impl Detail {
 }
 impl Render for Detail {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let content = div()
             .relative()
             .v_flex()
             .gap(px(6.))
@@ -811,7 +814,8 @@ impl Render for Detail {
                     })
                     .into_any_element()
             })
-            .when(self.resizable, |d| resize::handles(d, cx))
+            .when(self.resizable, |d| resize::handles(d, cx));
+        ui::appear("clipboard-preview", content, 160, cx)
     }
 }
 
@@ -1012,11 +1016,24 @@ impl Picker {
             .min_w_0()
             .h_flex()
             .items_center()
-            .h(px(44.))
+            .h(ui::spacing(cx, 44., 36.))
+            .on_hover(cx.listener(move |v, over: &bool, _, cx| {
+                let next = if *over {
+                    Some(id)
+                } else if v.hovered == Some(id) {
+                    None
+                } else {
+                    return;
+                };
+                if v.hovered != next {
+                    v.hovered = next;
+                    cx.notify();
+                }
+            }))
             .gap_1()
             .px_1()
             .rounded_md()
-            .when(selected, |d| d.bg(cx.theme().primary.opacity(0.12)))
+            .when(selected, |d| d.bg(cx.theme().list_active))
             .when(!selected, |d| d.hover(move |s| s.bg(hover)))
             .when(self.starred, |d| {
                 d.drag_over::<Drag>(move |s, _, _, _| s.bg(tint.opacity(0.2)))
@@ -1065,9 +1082,8 @@ impl Picker {
                             .text_center()
                             .text_size(px(11.))
                             .line_height(px(20.))
-                            .bg(if selected { tint } else { cx.theme().muted })
                             .text_color(if selected {
-                                cx.theme().primary_foreground
+                                tint
                             } else {
                                 cx.theme().muted_foreground
                             })
@@ -1077,7 +1093,7 @@ impl Picker {
                         d.child(
                             img(image)
                                 .w(px(48.))
-                                .h(px(32.))
+                                .h(ui::spacing(cx, 32., 26.))
                                 .flex_shrink_0()
                                 .object_fit(ObjectFit::Contain),
                         )
@@ -1112,35 +1128,38 @@ impl Picker {
         } else {
             "预览内容"
         };
-        row = row
-            .child(tipped(
-                ("preview-tip", id),
-                preview_tip,
-                Button::new(("preview", id))
-                    .small()
-                    .ghost()
-                    .selected(open)
-                    .disabled(self.busy)
-                    .icon(
-                        glyph(if open { "eye-off" } else { "eye" }, 15.)
-                            .when(open, |g| g.text_color(tint)),
-                    )
-                    .accessibility_label(preview_tip)
-                    .on_click(cx.listener(move |v, _, w, cx| v.toggle_preview(id, w, cx)))
-                    .debug_selector(move || format!("clip-preview-{id}")),
-            ))
-            .child(tipped(
+        // Keep preview and favorite targets anchored at the trailing edge.
+        let expanded = selected || self.hovered == Some(id) || open;
+        if expanded {
+            row = row.child(tipped(
                 ("copy-tip", id),
                 "仅复制",
                 Button::new(("copy", id))
+                    .debug_selector(move || format!("clip-copy-{id}"))
                     .small()
                     .ghost()
                     .icon(glyph("copy", 14.))
                     .accessibility_label("仅复制")
                     .disabled(self.busy)
                     .on_click(cx.listener(move |v, _, w, cx| v.choose(id, false, w, cx))),
-            ))
-            .child(tipped(
+            ));
+        }
+        if expanded && !self.starred {
+            row = row.child(tipped(
+                ("delete-tip", id),
+                "删除历史条目",
+                Button::new(("delete", id))
+                    .small()
+                    .ghost()
+                    .icon(glyph("trash", 14.))
+                    .accessibility_label("删除历史条目")
+                    .on_click(move |_, w, cx| {
+                        edit(Edit::Delete(id), w, cx);
+                    }),
+            ));
+        }
+        if expanded || starred {
+            row = row.child(tipped(
                 ("pin-tip", id),
                 pin_tip,
                 Button::new(("pin", id))
@@ -1164,28 +1183,30 @@ impl Picker {
                         );
                     }),
             ));
-        if !self.starred {
-            row = row.child(tipped(
-                ("delete-tip", id),
-                "删除历史条目",
-                Button::new(("delete", id))
-                    .small()
-                    .ghost()
-                    .icon(glyph("trash", 14.))
-                    .accessibility_label("删除历史条目")
-                    .on_click(move |_, w, cx| {
-                        edit(Edit::Delete(id), w, cx);
-                    }),
-            ));
         }
-        row
+        row.child(tipped(
+            ("preview-tip", id),
+            preview_tip,
+            Button::new(("preview", id))
+                .small()
+                .ghost()
+                .selected(open)
+                .disabled(self.busy)
+                .icon(
+                    glyph(if open { "eye-off" } else { "eye" }, 15.)
+                        .when(open, |g| g.text_color(tint)),
+                )
+                .accessibility_label(preview_tip)
+                .on_click(cx.listener(move |v, _, w, cx| v.toggle_preview(id, w, cx)))
+                .debug_selector(move || format!("clip-preview-{id}")),
+        ))
     }
 }
 impl Render for Picker {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.search.read(cx).focus_handle(cx).is_focused(w);
         let close_style = ButtonCustomVariant::new(cx)
-            .color(cx.theme().foreground.opacity(0.14))
+            .color(cx.theme().foreground.opacity(0.08))
             .foreground(cx.theme().foreground)
             .hover(cx.theme().danger.opacity(0.16))
             .active(cx.theme().danger.opacity(0.28));
@@ -1193,9 +1214,9 @@ impl Render for Picker {
         let hint = if self.busy {
             "复制中…"
         } else if auto {
-            "回车或双击粘贴"
+            "或双击粘贴"
         } else {
-            "回车或双击复制"
+            "或双击复制"
         };
         let empty = if cx.global::<Session>().loading {
             "正在恢复剪贴板历史…"
@@ -1249,6 +1270,9 @@ impl Render for Picker {
                                 .ghost()
                                 .label(label)
                                 .selected(self.starred == starred)
+                                .when(self.starred == starred, |b| {
+                                    b.bg(cx.theme().list_active).text_color(cx.theme().primary)
+                                })
                                 .on_click(cx.listener(move |v, _, w, cx| {
                                     v.starred = starred;
                                     v.refresh(true, cx);
@@ -1345,9 +1369,13 @@ impl Render for Picker {
                     .border_color(cx.theme().border)
                     .child(format!("{} 条", self.rows.len()))
                     .child(div().flex_1())
-                    .child("F3 贴图")
-                    .child("Ctrl + 1–9")
-                    .child(hint),
+                    .items_center()
+                    .child(ui::key_hint("F3", "贴图", cx))
+                    .when(w.viewport_size().width >= px(396.), |d| {
+                        d.child(ui::key_hint("Ctrl + 1–9", "快选", cx))
+                    })
+                    .when(!self.busy, |d| d.child(ui::key_hint("Enter", hint, cx)))
+                    .when(self.busy, |d| d.child(hint)),
             )
     }
 }
@@ -1626,6 +1654,16 @@ mod tests {
         assert!(visual.debug_bounds("clip-content-1").is_none());
         let first = visual.debug_bounds("clip-content-64").expect("first row");
         assert!(first.right() <= visual.update(|w, _| w.viewport_size().width) - px(60.));
+        let second = visual.debug_bounds("clip-content-63").unwrap();
+        let eye = visual.debug_bounds("clip-preview-63").unwrap();
+        assert!(visual.debug_bounds("clip-copy-63").is_none());
+        visual.simulate_mouse_move(second.center(), None, Default::default());
+        cx.run_until_parked();
+        visual.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
+        assert!(visual.debug_bounds("clip-copy-63").is_some());
+        assert_eq!(eye, visual.debug_bounds("clip-preview-63").unwrap());
         let pos = first.center();
         visual.simulate_mouse_move(pos, None, Default::default());
         visual.update(|w, cx| {

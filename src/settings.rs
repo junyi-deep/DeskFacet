@@ -1,6 +1,7 @@
+mod appearance;
 mod clicks;
 use crate::app::{self, Command, Runtime};
-use crate::ui::glyph;
+use crate::ui::{glyph, key_hint};
 use anyhow::Context as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -110,6 +111,7 @@ fn merge_settings(mut current: Config, baseline: &Config, draft: &Config) -> Con
         launch_at_login,
         show_settings_on_start,
         theme,
+        appearance,
         format,
         save_directory,
         hotkeys,
@@ -157,6 +159,8 @@ pub struct Settings {
     gif_fps: u32,
     gif_show_cursor: bool,
     theme: String,
+    appearance: snip_core::config::Appearance,
+    accent_picker: Entity<ColorPickerState>,
     format: String,
     save_status: String,
     save_error: bool,
@@ -275,6 +279,12 @@ impl Settings {
                         )
                     })
                     .collect();
+                let accent = config
+                    .appearance
+                    .accent_rgb()
+                    .unwrap_or_else(|| crate::ui::palette(&config.appearance, false).primary);
+                let accent_picker =
+                    cx.new(|cx| ColorPickerState::new(w, cx).default_value(rgb(accent)));
                 let pin_color = config.pin.color().unwrap_or(0x1688ff);
                 let pin_border_color =
                     cx.new(|cx| ColorPickerState::new(w, cx).default_value(rgb(pin_color)));
@@ -345,6 +355,12 @@ impl Settings {
                                 }
                             },
                         ),
+                        cx.subscribe(&accent_picker, |v, picker, event: &ColorPickerEvent, cx| {
+                            let ColorPickerEvent::Change(value) = event;
+                            v.appearance.accent =
+                                value.map(|_| picker_hex(&picker, cx)[..7].to_string());
+                            v.save(cx);
+                        }),
                         cx.observe(&trail_primary, |_: &mut Self, _, cx| cx.notify()),
                         cx.observe(&trail_secondary, |_, _, cx| cx.notify()),
                         cx.observe(&trail_width, |_, _, cx| cx.notify()),
@@ -434,6 +450,8 @@ impl Settings {
                         gif_fps: config.gif.fps,
                         gif_show_cursor: config.gif.show_cursor,
                         theme: config.theme.clone(),
+                        appearance: config.appearance.clone(),
+                        accent_picker,
                         format: config.format.clone(),
                         save_status: "修改后自动保存".into(),
                         save_error: false,
@@ -567,19 +585,25 @@ impl Settings {
         }
         options = options.child(modes);
         if self.trail_color_mode != TrailColorMode::Rainbow {
-            let mut colors =
-                div()
-                    .h_flex()
-                    .gap_3()
-                    .child(ColorPicker::new(&self.trail_primary).label(
-                        if self.trail_color_mode == TrailColorMode::Solid {
-                            "拖尾颜色"
-                        } else {
-                            "起始色"
-                        },
-                    ));
+            let mut colors = div().h_flex().gap_3().child(crate::ui::tipped(
+                "trail-color-tip",
+                "设置拖尾颜色",
+                ColorPicker::new(&self.trail_primary)
+                    .accessibility_label("设置拖尾颜色")
+                    .label(if self.trail_color_mode == TrailColorMode::Solid {
+                        "拖尾颜色"
+                    } else {
+                        "起始色"
+                    }),
+            ));
             if self.trail_color_mode == TrailColorMode::Gradient {
-                colors = colors.child(ColorPicker::new(&self.trail_secondary).label("结束色"));
+                colors = colors.child(crate::ui::tipped(
+                    "trail_secondary-tip",
+                    "设置结束色",
+                    ColorPicker::new(&self.trail_secondary)
+                        .label("结束色")
+                        .accessibility_label("设置结束色"),
+                ));
             }
             options = options.child(colors);
         }
@@ -654,6 +678,7 @@ impl Settings {
             c.gif.fps = self.gif_fps;
             c.gif.show_cursor = self.gif_show_cursor;
             c.theme = self.theme.clone();
+            c.appearance = self.appearance.clone();
             c.format = self.format.clone();
             c.save_directory = self.save_path.read(cx).value().to_string().into();
             c.hotkeys.insert(
@@ -765,8 +790,8 @@ impl Settings {
                 if config.ime != previous.ime {
                     crate::ime_indicator::sync(cx);
                 }
-                if config.theme != previous.theme {
-                    crate::ui::apply_theme(&config.theme, cx);
+                if config.theme != previous.theme || config.appearance != previous.appearance {
+                    crate::ui::install_theme(&config.theme, cx);
                 }
                 if refresh_pins {
                     let pins: Vec<_> = cx
@@ -1000,24 +1025,28 @@ impl Settings {
         let active = modes.active;
         let weak = cx.entity().downgrade();
         let name = modes.profiles[self.ocr_edit].name.clone();
-        let selector = Button::new("ocr-mode-settings")
-            .small()
-            .label(name)
-            .accessibility_label("选择要编辑的 OCR 模式")
-            .dropdown_menu(move |mut menu, _, _| {
-                for (index, profile) in modes.profiles.iter().enumerate() {
-                    let weak = weak.clone();
-                    let name = if index == active {
-                        format!("{} · 默认", profile.name)
-                    } else {
-                        profile.name.clone()
-                    };
-                    menu = menu.item(PopupMenuItem::new(name).on_click(move |_, w, cx| {
-                        let _ = weak.update(cx, |v, cx| v.load_ocr_fields(index, w, cx));
-                    }));
-                }
-                menu
-            });
+        let selector = crate::ui::tipped(
+            "ocr-mode-settings-tip",
+            "选择要编辑的 OCR 模式",
+            Button::new("ocr-mode-settings")
+                .small()
+                .label(name)
+                .accessibility_label("选择要编辑的 OCR 模式")
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (index, profile) in modes.profiles.iter().enumerate() {
+                        let weak = weak.clone();
+                        let name = if index == active {
+                            format!("{} · 默认", profile.name)
+                        } else {
+                            profile.name.clone()
+                        };
+                        menu = menu.item(PopupMenuItem::new(name).on_click(move |_, w, cx| {
+                            let _ = weak.update(cx, |v, cx| v.load_ocr_fields(index, w, cx));
+                        }));
+                    }
+                    menu
+                }),
+        );
         #[cfg(target_os = "windows")]
         let labels = [
             ("模式名称", "1–32 个字符"),
@@ -1123,32 +1152,36 @@ impl Settings {
             .find_map(|&(shape, label)| (shape == selected).then_some(label))
             .expect("every indicator shape has a menu option");
         let settings = cx.entity().downgrade();
-        Button::new(title)
-            .small()
-            .child(ime_shape_option(selected, label, cx))
-            .child(glyph("chevron-down", 12.))
-            .accessibility_label(format!("{title}，当前为{label}"))
-            .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.check_side(Side::Right);
-                for (shape, label) in options {
-                    let settings = settings.clone();
-                    menu = menu.item(
-                        PopupMenuItem::element(move |_, cx| ime_shape_option(shape, label, cx))
-                            .checked(shape == selected)
-                            .on_click(move |_, _, cx| {
-                                let _ = settings.update(cx, |v, cx| {
-                                    if caps_lock {
-                                        v.ime.uppercase_shape = shape;
-                                    } else {
-                                        v.ime.lowercase_shape = shape;
-                                    }
-                                    v.save(cx);
-                                });
-                            }),
-                    );
-                }
-                menu
-            })
+        crate::ui::tipped(
+            title,
+            "选择指示器形状",
+            Button::new(title)
+                .small()
+                .child(ime_shape_option(selected, label, cx))
+                .child(glyph("chevron-down", 12.))
+                .accessibility_label(format!("{title}，当前为{label}"))
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu.check_side(Side::Right);
+                    for (shape, label) in options {
+                        let settings = settings.clone();
+                        menu = menu.item(
+                            PopupMenuItem::element(move |_, cx| ime_shape_option(shape, label, cx))
+                                .checked(shape == selected)
+                                .on_click(move |_, _, cx| {
+                                    let _ = settings.update(cx, |v, cx| {
+                                        if caps_lock {
+                                            v.ime.uppercase_shape = shape;
+                                        } else {
+                                            v.ime.lowercase_shape = shape;
+                                        }
+                                        v.save(cx);
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        )
     }
 
     fn quick_settings(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1395,11 +1428,13 @@ impl Settings {
                                         .w(px(97.))
                                         .gap_1()
                                         .child(crate::ui::detail(cx).child(label))
-                                        .child(
+                                        .child(crate::ui::tipped(
+                                            label,
+                                            format!("设置{label}指示颜色"),
                                             ColorPicker::new(picker)
                                                 .small()
                                                 .accessibility_label(format!("{label}指示颜色")),
-                                        )
+                                        ))
                                 },
                             ),
                         ),
@@ -1555,72 +1590,14 @@ impl SettingsRow {
         self
     }
 }
-fn key_hint(key: &'static str, label: &'static str, cx: &App) -> Div {
-    div()
-        .h_flex()
-        .gap_1()
-        .items_center()
-        .child(
-            div()
-                .px_1()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().popover)
-                .text_size(px(10.))
-                .child(key),
-        )
-        .child(crate::ui::detail(cx).child(label))
-}
-fn appearance_sample(mode: &str) -> impl IntoElement {
-    let panel = |dark: bool| {
-        let (surface, rail, text, accent) = if dark {
-            (0x222832, 0x151920, 0xaab8cc, 0x91b7ff)
-        } else {
-            (0xf8f9fc, 0xe9eef7, 0x64728a, 0x275fc2)
-        };
-        div()
-            .flex_1()
-            .h_full()
-            .h_flex()
-            .overflow_hidden()
-            .bg(rgb(surface))
-            .child(div().w_1_4().h_full().bg(rgb(rail)))
-            .child(
-                div()
-                    .flex_1()
-                    .v_flex()
-                    .gap_1()
-                    .p_2()
-                    .child(div().w_1_2().h(px(4.)).rounded_full().bg(rgb(text)))
-                    .child(
-                        div()
-                            .w_3_4()
-                            .h(px(3.))
-                            .rounded_full()
-                            .bg(rgb(text))
-                            .opacity(0.48),
-                    )
-                    .child(div().w_1_3().h(px(6.)).rounded(px(2.)).bg(rgb(accent))),
-            )
-    };
-    div()
-        .w_full()
-        .h(px(48.))
-        .h_flex()
-        .overflow_hidden()
-        .rounded(px(5.))
-        .when(mode != "dark", |d| d.child(panel(false)))
-        .when(mode != "light", |d| d.child(panel(true)))
-}
 impl RenderOnce for SettingsRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         div()
             .h_flex()
             .items_center()
             .justify_between()
-            .gap_4()
-            .py_2()
+            .gap(crate::ui::spacing(cx, 12., 8.))
+            .py(crate::ui::spacing(cx, 10., 6.))
             .border_b_1()
             .border_color(cx.theme().border)
             .when_some(self.icon, |d, icon| {
@@ -1629,10 +1606,8 @@ impl RenderOnce for SettingsRow {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(28.))
+                        .size(crate::ui::spacing(cx, 24., 19.))
                         .flex_shrink_0()
-                        .rounded_md()
-                        .bg(cx.theme().muted)
                         .text_color(cx.theme().muted_foreground)
                         .child(glyph(icon, 14.)),
                 )
@@ -1674,7 +1649,7 @@ impl Render for Settings {
         let mut nav = div()
             .id("settings-navigation")
             .v_flex()
-            .w(px(158.))
+            .w(crate::ui::spacing(cx, 166., 152.))
             .flex_shrink_0()
             .min_h_0()
             .bg(cx.theme().sidebar)
@@ -1718,11 +1693,13 @@ impl Render for Settings {
             } {
                 nav = nav.child(crate::ui::detail(cx).px_2().mt_2().child(group));
             }
-            nav = nav.child(
+            nav = nav.child(crate::ui::tipped(
+                ("nav-tip", i),
+                format!("打开{name}设置"),
                 Button::new(("section", i))
                     .ghost()
                     .w_full()
-                    .h(px(26.))
+                    .h(crate::ui::spacing(cx, 29., 25.))
                     .tab_stop(true)
                     .accessibility_label(*name)
                     .child(
@@ -1733,26 +1710,24 @@ impl Render for Settings {
                             .gap_2()
                             .relative()
                             .px_2()
-                            .when(self.section == i, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .h(px(13.))
-                                        .w(px(2.))
-                                        .rounded_full()
-                                        .bg(cx.theme().primary),
-                                )
-                            })
-                            .child(glyph(SECTION_ICONS[i], 15.))
+                            .child(
+                                glyph(SECTION_ICONS[i], 15.).text_color(if self.section == i {
+                                    cx.theme().primary
+                                } else {
+                                    cx.theme().muted_foreground
+                                }),
+                            )
                             .child(div().min_w_0().text_ellipsis().child(*name)),
                     )
                     .selected(self.section == i)
-                    .when(self.section == i, |b| b.font_weight(FontWeight::SEMIBOLD))
+                    .when(self.section == i, |b| {
+                        b.bg(cx.theme().sidebar_accent)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.show_section(i, cx);
                     })),
-            );
+            ));
         }
         let mut content = div()
             .id(("settings-content", self.section))
@@ -1762,8 +1737,8 @@ impl Render for Settings {
             .min_w_0()
             .min_h_0()
             .whitespace_normal()
-            .px_5()
-            .py_4()
+            .px(crate::ui::spacing(cx, 20., 15.))
+            .py(crate::ui::spacing(cx, 16., 12.))
             .child(
                 div()
                     .h_flex()
@@ -1875,8 +1850,11 @@ impl Render for Settings {
                             .h_flex()
                             .gap_2()
                             .mt_4()
-                            .child(
+                            .child(crate::ui::tipped(
+                                "capture-tip",
+                                "框选屏幕区域并标注",
                                 Button::new("capture")
+                                    .accessibility_label("框选屏幕区域并标注")
                                     .primary()
                                     .small()
                                     .icon(glyph("frame", 14.))
@@ -1885,9 +1863,12 @@ impl Render for Settings {
                                         config.hotkeys.get("screenshot"),
                                     ))
                                     .on_click(|_, _, cx| app::command(cx, Command::Capture)),
-                            )
-                            .child(
+                            ))
+                            .child(crate::ui::tipped(
+                                "paste-tip",
+                                "将剪贴板内容贴到桌面",
                                 Button::new("paste")
+                                    .accessibility_label("将剪贴板内容贴到桌面")
                                     .small()
                                     .icon(glyph("pin", 14.))
                                     .label(crate::ui::hotkey_label(
@@ -1895,7 +1876,7 @@ impl Render for Settings {
                                         config.hotkeys.get("paste_image"),
                                     ))
                                     .on_click(|_, _, cx| app::command(cx, Command::Paste)),
-                            ),
+                            )),
                     );
             }
             1 => {
@@ -1904,12 +1885,17 @@ impl Render for Settings {
                         row(
                             "区域截图",
                             "单击选窗或拖动框选",
-                            Button::new("take")
-                                .primary()
-                                .small()
-                                .icon(glyph("frame", 14.))
-                                .label("开始截图")
-                                .on_click(|_, _, cx| app::command(cx, Command::Capture)),
+                            crate::ui::tipped(
+                                "take-tip",
+                                "开始区域截图",
+                                Button::new("take")
+                                    .accessibility_label("开始区域截图")
+                                    .primary()
+                                    .small()
+                                    .icon(glyph("frame", 14.))
+                                    .label("开始截图")
+                                    .on_click(|_, _, cx| app::command(cx, Command::Capture)),
+                            ),
                         )
                         .icon("frame"),
                     )
@@ -1930,9 +1916,13 @@ impl Render for Settings {
                     .child(row(
                         "选中边框颜色",
                         "",
-                        div()
-                            .w_40()
-                            .child(ColorPicker::new(&self.pin_border_color).label("边框颜色")),
+                        div().w_40().child(crate::ui::tipped(
+                            "pin_border_color-tip",
+                            "设置边框颜色",
+                            ColorPicker::new(&self.pin_border_color)
+                                .label("边框颜色")
+                                .accessibility_label("设置边框颜色"),
+                        )),
                     ))
                     .child(row(
                         "选中边框粗细",
@@ -1963,27 +1953,36 @@ impl Render for Settings {
                             .h_flex()
                             .flex_wrap()
                             .gap_2()
-                            .child(
+                            .child(crate::ui::tipped(
+                                "hide-tip",
+                                "暂时隐藏所有贴图",
                                 Button::new("hide")
+                                    .accessibility_label("暂时隐藏所有贴图")
                                     .small()
                                     .icon(glyph("eye-off", 14.))
                                     .label("隐藏全部")
                                     .on_click(|_, _, cx| app::command(cx, Command::HidePins)),
-                            )
-                            .child(
+                            ))
+                            .child(crate::ui::tipped(
+                                "show-tip",
+                                "显示所有隐藏的贴图",
                                 Button::new("show")
+                                    .accessibility_label("显示所有隐藏的贴图")
                                     .small()
                                     .icon(glyph("eye", 14.))
                                     .label("显示全部")
                                     .on_click(|_, _, cx| app::command(cx, Command::ShowPins)),
-                            )
-                            .child(
+                            ))
+                            .child(crate::ui::tipped(
+                                "restore-tip",
+                                "关闭所有贴图的鼠标穿透",
                                 Button::new("restore")
+                                    .accessibility_label("关闭所有贴图的鼠标穿透")
                                     .small()
                                     .icon(glyph("mouse-pointer-2", 14.))
                                     .label("恢复全部交互")
                                     .on_click(|_, _, cx| app::command(cx, Command::RestorePins)),
-                            ),
+                            )),
                     )
                     .child(
                         div()
@@ -2001,13 +2000,17 @@ impl Render for Settings {
                     row(
                         "滚动采集",
                         "支持横向 / 纵向",
-                        Button::new("long")
-                            .primary()
-                            .small()
-                            .icon(glyph("gallery-vertical-end", 14.))
-                            .label("选择区域")
-                            .tooltip("框选后缓慢滚动，避开固定页头")
-                            .on_click(|_, _, cx| app::command(cx, Command::LongCapture)),
+                        crate::ui::tipped(
+                            "long-tip",
+                            "框选后缓慢滚动，避开固定页头",
+                            Button::new("long")
+                                .accessibility_label("框选后缓慢滚动，避开固定页头")
+                                .primary()
+                                .small()
+                                .icon(glyph("gallery-vertical-end", 14.))
+                                .label("选择区域")
+                                .on_click(|_, _, cx| app::command(cx, Command::LongCapture)),
+                        ),
                     )
                     .icon("gallery-vertical-end"),
                 );
@@ -2056,14 +2059,17 @@ impl Render for Settings {
                             .child(Input::new(&self.gif_width).aria_label("GIF 最大宽度")),
                     ))
                     .child(
-                        div().h_flex().mt_2().child(
+                        div().h_flex().mt_2().child(crate::ui::tipped(
+                            "gif-tip",
+                            "选择 GIF 录制区域",
                             Button::new("gif")
+                                .accessibility_label("选择 GIF 录制区域")
                                 .primary()
                                 .small()
                                 .icon(glyph("play", 14.))
                                 .label("选择录制区域")
                                 .on_click(|_, _, cx| app::command(cx, Command::Gif)),
-                        ),
+                        )),
                     );
             }
             5 => {
@@ -2073,12 +2079,17 @@ impl Render for Settings {
                             row(
                                 "本地文字识别",
                                 "支持普通文本和简单表格",
-                                Button::new("ocr")
-                                    .primary()
-                                    .small()
-                                    .icon(glyph("scan-text", 14.))
-                                    .label("识别剪贴板图片")
-                                    .on_click(|_, _, cx| app::command(cx, Command::Ocr)),
+                                crate::ui::tipped(
+                                    "ocr-tip",
+                                    "识别剪贴板图片中的文字",
+                                    Button::new("ocr")
+                                        .accessibility_label("识别剪贴板图片中的文字")
+                                        .primary()
+                                        .small()
+                                        .icon(glyph("scan-text", 14.))
+                                        .label("识别剪贴板图片")
+                                        .on_click(|_, _, cx| app::command(cx, Command::Ocr)),
+                                ),
                             )
                             .icon("scan-text"),
                         )
@@ -2169,8 +2180,11 @@ impl Render for Settings {
                 {
                     let error = error.to_owned();
                     content = content.child(
-                        div().h_flex().mt_2().child(
+                        div().h_flex().mt_2().child(crate::ui::tipped(
+                            "hotkey-diagnostics-tip",
+                            "查看快捷键注册失败的原因",
                             Button::new("hotkey-diagnostics")
+                                .accessibility_label("查看快捷键注册失败的原因")
                                 .small()
                                 .ghost()
                                 .icon(glyph("info", 14.))
@@ -2178,7 +2192,7 @@ impl Render for Settings {
                                 .on_click(move |_, w, cx| {
                                     crate::ui::notify(w, error.clone(), true, cx);
                                 }),
-                        ),
+                        )),
                     );
                 }
                 #[cfg(target_os = "macos")]
@@ -2292,48 +2306,7 @@ impl Render for Settings {
                     content = content.child(crate::ui::detail(cx).child(message));
                 }
             }
-            9 => {
-                content = content.child(
-                    div().h_flex().gap_2().children(
-                        [
-                            ("跟随系统", "system", "monitor"),
-                            ("浅色", "light", "sun"),
-                            ("深色", "dark", "moon"),
-                        ]
-                        .into_iter()
-                        .map(|(label, mode, icon)| {
-                            Button::new(mode)
-                                .w(px(125.))
-                                .h(px(81.))
-                                .px_2()
-                                .py_1()
-                                .accessibility_label(label)
-                                .selected(self.theme == mode)
-                                .child(
-                                    div()
-                                        .v_flex()
-                                        .w_full()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(appearance_sample(mode))
-                                        .child(
-                                            div()
-                                                .h_flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(glyph(icon, 12.))
-                                                .child(label),
-                                        ),
-                                )
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    v.theme = mode.into();
-                                    v.save(cx);
-                                }))
-                        }),
-                    ),
-                );
-            }
-
+            9 => content = content.child(self.appearance_settings(cx)),
             12 => content = content.child(self.quick_settings(cx)),
             13 => content = content.child(self.click_settings(_window, cx)),
             11 => content = content.child(self.ime_settings(cx)),
@@ -2370,16 +2343,21 @@ impl Render for Settings {
                     .child(row(
                         "当前版本",
                         concat!("v", env!("CARGO_PKG_VERSION")),
-                        Button::new("check-updates")
-                            .small()
-                            .icon(Icon::default().path("icons/refresh-cw.svg").size(px(13.)))
-                            .label(if checking {
-                                "检查中…"
-                            } else {
-                                "检查更新"
-                            })
-                            .disabled(checking || self.update_busy)
-                            .on_click(cx.listener(|v, _, w, cx| v.check_updates(w, cx))),
+                        crate::ui::tipped(
+                            "check-updates-tip",
+                            "检查是否有新版本",
+                            Button::new("check-updates")
+                                .accessibility_label("检查是否有新版本")
+                                .small()
+                                .icon(Icon::default().path("icons/refresh-cw.svg").size(px(13.)))
+                                .label(if checking {
+                                    "检查中…"
+                                } else {
+                                    "检查更新"
+                                })
+                                .disabled(checking || self.update_busy)
+                                .on_click(cx.listener(|v, _, w, cx| v.check_updates(w, cx))),
+                        ),
                     ))
                     .when_some(release, |d, version| {
                         let install_detail = if cfg!(target_os = "macos") {
@@ -2390,22 +2368,26 @@ impl Render for Settings {
                         d.child(row(
                             "可用版本",
                             &install_detail,
-                            Button::new("download-update")
-                                .small()
-                                .primary()
-                                .icon(Icon::default().path("icons/download.svg").size(px(13.)))
-                                .label(if self.update_busy {
-                                    format!("{}%", self.update_progress.unwrap_or(0.) as u32)
-                                } else {
-                                    "安装并重启".into()
-                                })
-                                .tooltip(if self.update_busy {
+                            crate::ui::tipped(
+                                "download-update-tip",
+                                if self.update_busy {
                                     self.update_status.clone()
                                 } else {
                                     "重启前请保存当前采集".into()
-                                })
-                                .disabled(self.update_busy || checking)
-                                .on_click(cx.listener(|v, _, _, cx| v.download_update(cx))),
+                                },
+                                Button::new("download-update")
+                                    .accessibility_label("安装并重启")
+                                    .small()
+                                    .primary()
+                                    .icon(Icon::default().path("icons/download.svg").size(px(13.)))
+                                    .label(if self.update_busy {
+                                        format!("{}%", self.update_progress.unwrap_or(0.) as u32)
+                                    } else {
+                                        "安装并重启".into()
+                                    })
+                                    .disabled(self.update_busy || checking)
+                                    .on_click(cx.listener(|v, _, _, cx| v.download_update(cx))),
+                            ),
                         ))
                     })
                     .child(row("更新代理", "", proxy_modes));
@@ -2434,8 +2416,11 @@ impl Render for Settings {
                         ));
                 }
                 content = content.child(
-                    div().h_flex().child(
+                    div().h_flex().child(crate::ui::tipped(
+                        "github-releases-tip",
+                        "在浏览器中打开发布页",
                         Button::new("github-releases")
+                            .accessibility_label("在浏览器中打开发布页")
                             .small()
                             .ghost()
                             .icon(
@@ -2450,7 +2435,7 @@ impl Render for Settings {
                                     snip_update::REPOSITORY
                                 ))
                             }),
-                    ),
+                    )),
                 );
                 if snip_platform::screen_permission_settings_url().is_some() {
                     content = content
@@ -2503,9 +2488,15 @@ impl Render for Settings {
                     .overflow_hidden()
                     .child(nav.overflow_y_scrollbar())
                     .child(
-                        content
-                            .overflow_y_scrollbar()
-                            .id(("settings-scroll", self.section)),
+                        div().flex_1().min_w_0().min_h_0().child(crate::ui::appear(
+                            ("settings-page", self.section),
+                            content
+                                .size_full()
+                                .overflow_y_scrollbar()
+                                .id(("settings-scroll", self.section)),
+                            180,
+                            cx,
+                        )),
                     ),
             )
     }
@@ -2834,6 +2825,88 @@ mod tests {
         assert!(error.is_none());
         assert_eq!(loaded.theme, "dark");
         assert_eq!(loaded.format, "jpg");
+    }
+
+    #[gpui_kit::test]
+    fn minimum_appearance_window_keeps_controls_reachable(cx: &mut TestAppContext) {
+        use gpui_kit::{VisualTestContext, px, size};
+        let (h, view, _dir) = fixture(cx);
+        let mut visual = VisualTestContext::from_window(h, cx);
+        visual.update(|w, cx| {
+            crate::ui::install_theme("light", cx);
+            w.resize(size(px(720.), px(490.)));
+            w.bounds_changed(cx);
+            view.update(cx, |v, cx| v.show_section(9, cx));
+            let picker = view.read(cx).accent_picker.clone();
+            picker.update(cx, |p, cx| {
+                p.select_color(gpui_kit::rgb(0x123456).into(), w, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(
+                cx.global::<Runtime>().config.appearance.accent_rgb(),
+                Some(0x123456)
+            )
+        });
+        for id in [
+            "reset-accent",
+            "appearance-scheme-Jade",
+            "appearance-compact-true",
+            "appearance-reduce_motion-true",
+        ] {
+            visual.update(|w, cx| {
+                let _ = w.draw(cx);
+            });
+            let b = visual
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            assert!(
+                b.right() <= px(720.) && b.bottom() <= px(490.),
+                "{id} {b:?}"
+            );
+            visual.simulate_click(b.center(), Default::default());
+            cx.run_until_parked();
+        }
+        cx.update(|cx| {
+            let prefs = &cx.global::<Runtime>().config.appearance;
+            assert!(prefs.accent.is_none());
+            assert_eq!(prefs.scheme, snip_core::config::ColorScheme::Jade);
+            assert!(prefs.compact && prefs.reduce_motion);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn palette_changes_without_mode_switch_and_persists(cx: &mut TestAppContext) {
+        use gpui_kit::component::ActiveTheme;
+        use snip_core::config::ColorScheme;
+        let (h, view, directory) = fixture(cx);
+        cx.update(|cx| {
+            h.update(cx, |_, w, cx| {
+                crate::ui::install_theme("light", cx);
+                view.update(cx, |v, cx| {
+                    v.theme = "light".into();
+                    v.save(cx);
+                    let silver = cx.theme().primary;
+                    v.appearance.scheme = ColorScheme::Jade;
+                    v.appearance.compact = true;
+                    v.appearance.reduce_motion = true;
+                    v.set_accent(None, w, cx);
+                    let jade = cx.theme().primary;
+                    assert_ne!(jade, silver);
+                    assert!(crate::ui::compact(cx) && cx.reduce_motion());
+                    v.set_accent(Some(0x7338ae), w, cx);
+                    assert_ne!(cx.theme().primary, jade);
+                    assert!(!cx.theme().is_dark());
+                });
+            })
+            .unwrap()
+        });
+        let (cfg, error) = Config::load(&directory.path().join("config.toml"));
+        assert!(error.is_none());
+        assert_eq!(cfg.appearance.scheme, ColorScheme::Jade);
+        assert_eq!(cfg.appearance.accent_rgb(), Some(0x7338ae));
+        assert!(cfg.appearance.compact && cfg.appearance.reduce_motion);
     }
 
     #[gpui_kit::test]

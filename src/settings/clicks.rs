@@ -142,30 +142,34 @@ impl Settings {
             .unwrap()
             .1;
         let settings = cx.entity().downgrade();
-        Button::new("click-style")
-            .small()
-            .child(option(button.clone(), selected, label))
-            .child(glyph("chevron-down", 12.))
-            .accessibility_label(format!("{}特效样式，当前为{label}", BUTTONS[i]))
-            .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.check_side(Side::Right);
-                for (style, name) in STYLES {
-                    let settings = settings.clone();
-                    let effect = button.clone();
-                    menu = menu.item(
-                        PopupMenuItem::element(move |_, _| option(effect.clone(), style, name))
-                            .checked(style == selected)
-                            .on_click(move |_, _, cx| {
-                                let _ = settings.update(cx, |v, cx| {
-                                    v.clicks.config.buttons[i].style = style;
-                                    v.clicks.preview = Some(Instant::now());
-                                    v.save(cx);
-                                });
-                            }),
-                    );
-                }
-                menu
-            })
+        crate::ui::tipped(
+            "click-style-tip",
+            "选择点击特效样式",
+            Button::new("click-style")
+                .small()
+                .child(option(button.clone(), selected, label))
+                .child(glyph("chevron-down", 12.))
+                .accessibility_label(format!("{}特效样式，当前为{label}", BUTTONS[i]))
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu.check_side(Side::Right);
+                    for (style, name) in STYLES {
+                        let settings = settings.clone();
+                        let effect = button.clone();
+                        menu = menu.item(
+                            PopupMenuItem::element(move |_, _| option(effect.clone(), style, name))
+                                .checked(style == selected)
+                                .on_click(move |_, _, cx| {
+                                    let _ = settings.update(cx, |v, cx| {
+                                        v.clicks.config.buttons[i].style = style;
+                                        v.clicks.preview = Some(Instant::now());
+                                        v.save(cx);
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        )
     }
 
     pub(super) fn gif_click_switch(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -251,7 +255,13 @@ impl Settings {
             .child(row(
                 "颜色",
                 "",
-                ColorPicker::new(&self.clicks.colors[i]).label(button.color.clone()),
+                crate::ui::tipped(
+                    "click-color-tip",
+                    "更改点击特效颜色",
+                    ColorPicker::new(&self.clicks.colors[i])
+                        .accessibility_label("点击特效颜色")
+                        .label(button.color.clone()),
+                ),
             ));
         for (slider, (title, value)) in self.clicks.sliders[i].iter().zip([
             ("大小", format!("{} px", button.diameter)),
