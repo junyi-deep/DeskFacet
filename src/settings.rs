@@ -1157,7 +1157,7 @@ impl Settings {
             .child(
                 row(
                     "启用快捷剪贴板",
-                    "开启后记录新复制的文字和图片。关闭或退出时清空历史，常用内容保存在本机。",
+                    "文字和图片在本机未加密保存，重启后恢复。关闭此功能会清空历史，保留常用。",
                     Switch::new("quick-enabled")
                         .checked(self.quick_enabled)
                         .accessibility_label("启用快捷剪贴板")

@@ -1,5 +1,13 @@
 # 实际测试记录
 
+## 2026-12-16 · v0.1.9 快捷剪贴板 SQLite 持久化
+
+- macOS Apple Silicon 通过 `cargo fmt --all -- --check`、`cargo check --locked --workspace`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo build --locked`、`python3 scripts/validate-release.py v0.1.9`。工作区测试 202 项通过，按配置跳过 4 项原生桌面测试和 1 项发布包测试。Cargo 仍报告上游 `block 0.1.6` 的未来兼容性提醒。
+- `cargo test --locked -p snip-core clip_history` 共 10 项通过。子进程写入中文、带透明度的图片并添加常用，不执行析构直接退出。父进程重新打开同一临时数据库，核对数据和顺序。另测 macOS 数据库文件权限、去重续期、过期清理、调整条数、拖动排序、删除与清空、损坏文件、旧文件迁移、未知版本保护和事务回滚。
+- `cargo test --locked -p DeskFacet quick_clip` 匹配 10 项测试，全部通过。后台线程测试用模拟剪贴板验证启动基线、跳过隐私条目、退出时排空队列、最后一条变化和停用清理。未采集本机剪贴板内容。临时 macOS debug 包以 `--docs-demo settings-light 12` 启动，检查 820 × 574 设置页的保存与隐私提示，未见截断。
+- Windows AMD64 依赖树已确认包含 `rusqlite` 与 `libsqlite3-sys`。Windows 原生编译和双端发布包验证交给标签流水线。本机未实际重启操作系统。
+- 双端人工复核可用独立测试用户，开启功能后依次复制中文与图片，加入常用并排序，退出并重开应用，核对历史与常用并测试粘贴。清空后重启应仅保留常用。重新复制后关闭再开启该功能，确认普通历史为空，常用不变。
+
 ## 2026-12-15 · v0.1.8 采集工具栏（#12）
 
 - Apple Silicon 上运行工作区测试，194 项通过。4 项需要桌面或系统权限的原生测试、1 项依赖成品安装包的测试按项目配置忽略。

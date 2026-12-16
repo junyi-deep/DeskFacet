@@ -1,12 +1,13 @@
 [package]
 name = "snip-core"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2024"
 license = "Apache-2.0"
 
 [dependencies]
 anyhow.workspace = true
 chrono = "0.4"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "limits"] }
 image.workspace = true
 serde.workspace = true
 tracing.workspace = true

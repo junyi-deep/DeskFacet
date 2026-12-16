@@ -1,5 +1,6 @@
-//! Session history and explicitly saved favorites. Never persist the session list.
-use crate::config::{QuickClipConfig, atomic_write};
+//! Bounded, shareable picker snapshot. Only Store publishes committed changes.
+mod store;
+use crate::config::QuickClipConfig;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Months, Utc};
 use image::RgbaImage;
@@ -8,6 +9,7 @@ use std::{
     path::Path,
     sync::Arc,
 };
+pub use store::Store;
 
 const FAVORITE_CAPACITY: usize = 60;
 const BUDGET: usize = 96 * 1024 * 1024;
@@ -153,8 +155,7 @@ impl Shelf {
         self.history.insert(0, (item, now));
         self.prune(config, now) || changed
     }
-    // Apply to a candidate first; a failed disk write must not change the visible order.
-    pub fn edit(&mut self, edit: Edit, path: &Path) -> Result<()> {
+    fn edit(&mut self, edit: Edit) -> Result<()> {
         let mut next = self.favorites.clone();
         match edit {
             Edit::Delete(id) => {
@@ -183,23 +184,10 @@ impl Shelf {
                 && next.iter().map(|e| e.content.bytes()).sum::<usize>() <= BUDGET,
             "常用内容已满，请先移除部分条目"
         );
-        // Fixed-size width/height/length followed by UTF-8 (0x0) or exact RGBA bytes.
-        let mut bytes = HEADER.to_vec();
-        for entry in &next {
-            let (width, height, data) = match &entry.content {
-                Content::Text(text) => (0, 0, text.as_bytes()),
-                Content::Image(image) => (image.width(), image.height(), image.as_raw().as_slice()),
-            };
-            for n in [width, height, data.len() as u32] {
-                bytes.extend(n.to_le_bytes());
-            }
-            bytes.extend_from_slice(data);
-        }
-        atomic_write(path, &bytes)?;
         self.favorites = next;
         Ok(())
     }
-    pub fn load(path: &Path) -> Result<Self> {
+    fn load_legacy(path: &Path) -> Result<Self> {
         let file = match std::fs::File::open(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             f => f?,
@@ -249,7 +237,6 @@ mod tests {
     use super::*;
     #[test]
     fn recopy_extends_age_and_expiry_does_not_unpin() {
-        let dir = tempfile::tempdir().unwrap();
         let mut shelf = Shelf::default();
         let config = QuickClipConfig {
             retention_months: 1,
@@ -259,9 +246,7 @@ mod tests {
         let day = chrono::Duration::days(1);
         let text = || Content::Text("again".into());
         shelf.record(Content::Text("pinned".into()), &config, start);
-        shelf
-            .edit(Edit::Favorite(1), &dir.path().join("favorites"))
-            .unwrap();
+        shelf.edit(Edit::Favorite(1)).unwrap();
         shelf.record(text(), &config, start);
         assert!(!shelf.record(text(), &config, start + day));
         assert!(!shelf.prune(&config, start + day * 28));
@@ -286,14 +271,12 @@ mod tests {
     }
     #[test]
     fn search_repeat_and_clear_do_not_change_saved_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("favorites");
         let mut shelf = Shelf::default();
         let text = || Content::Text("  Test\n中文  ".into());
         assert!(shelf.record(text(), &QuickClipConfig::default(), Utc::now()));
         assert!(!shelf.record(text(), &QuickClipConfig::default(), Utc::now()));
         assert!(shelf.history[0].0.matches("test\n中"));
-        shelf.edit(Edit::Favorite(1), &path).unwrap();
+        shelf.edit(Edit::Favorite(1)).unwrap();
         let image = RgbaImage::from_pixel(400, 40, image::Rgba([1, 2, 3, 4]));
         shelf.record(
             Content::Image(image.clone()),
@@ -304,22 +287,20 @@ mod tests {
             shelf.history[0].0.thumbnail.as_ref().unwrap().dimensions(),
             (96, 10)
         );
-        shelf.edit(Edit::Favorite(2), &path).unwrap();
-        shelf.edit(Edit::Move { from: 2, to: 1 }, &path).unwrap();
+        shelf.edit(Edit::Favorite(2)).unwrap();
+        shelf.edit(Edit::Move { from: 2, to: 1 }).unwrap();
         shelf.record(text(), &QuickClipConfig::default(), Utc::now());
         assert_eq!(shelf.history[0].0.id, 1);
         assert_eq!(shelf.history.len(), 2);
-        shelf.edit(Edit::Clear, &path).unwrap();
+        shelf.edit(Edit::Clear).unwrap();
         assert!(shelf.history.is_empty());
-        let mut loaded = Shelf::load(&path).unwrap();
-        assert!(loaded.history.is_empty());
-        assert!(loaded.favorites[0].content == Content::Image(image));
-        assert!(loaded.favorites[1].content == text());
-        loaded.edit(Edit::Unfavorite(1), &path).unwrap();
-        assert_eq!(Shelf::load(&path).unwrap().favorites.len(), 1);
+        assert!(shelf.favorites[0].content == Content::Image(image));
+        assert!(shelf.favorites[1].content == text());
+        shelf.edit(Edit::Unfavorite(1)).unwrap();
+        assert_eq!(shelf.favorites.len(), 1);
     }
     #[test]
-    fn invalid_data_is_bounded_and_failed_writes_are_transactional() {
+    fn invalid_data_is_bounded_and_missing_items_cannot_be_pinned() {
         let dir = tempfile::tempdir().unwrap();
         let mut shelf = Shelf::default();
         let config = QuickClipConfig {
@@ -336,10 +317,10 @@ mod tests {
         }
         assert_eq!(shelf.history.len(), config.max_entries);
         assert!(shelf.get(2).is_none());
-        assert!(shelf.edit(Edit::Favorite(3), dir.path()).is_err());
+        assert!(shelf.edit(Edit::Favorite(2)).is_err());
         assert!(shelf.favorites.is_empty());
         let path = dir.path().join("damaged");
         std::fs::write(&path, [HEADER, &[255u8; 12]].concat()).unwrap();
-        assert!(Shelf::load(&path).is_err());
+        assert!(Shelf::load_legacy(&path).is_err());
     }
 }

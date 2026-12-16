@@ -1,10 +1,10 @@
-//! Opt-in clipboard picker. Only explicitly pinned entries survive the session.
+//! Opt-in local clipboard picker. Database writes are serialized off the UI thread.
+mod worker;
 use crate::{
     app::{self, Runtime},
     ui,
     ui::{glyph, tipped},
 };
-use chrono::Utc;
 use gpui_kit::{
     component::{
         button::*,
@@ -30,7 +30,9 @@ struct Session {
     picker: Option<AnyWindowHandle>,
     view: Option<WeakEntity<Picker>>,
     opening: Option<Task<()>>,
-    edits: Option<async_channel::Sender<Option<Edit>>>,
+    worker: Option<worker::Worker>,
+    finished: Option<worker::Finished>,
+    loading: bool,
     _task: Option<Task<()>>,
     error: Option<String>,
 }
@@ -40,114 +42,106 @@ pub fn sync(cx: &mut App) {
     if let Some(handle) = cx.try_global::<Session>().and_then(|s| s.picker) {
         let _ = handle.update(cx, |_, w, _| w.remove_window());
     }
-    cx.set_global(Session::default());
-    if !cx.global::<Runtime>().config.quick_clip.enabled {
+    let config = cx.global::<Runtime>().config.quick_clip.clone();
+    let previous = cx.try_global::<Session>().and_then(|s| s.finished.clone());
+    if !config.enabled
+        && let Some(worker) = cx.try_global::<Session>().and_then(|s| s.worker.as_ref())
+    {
+        worker.disable();
+        if let Some(done) = previous.clone() {
+            cx.spawn(async move |cx| {
+                if let Ok(false) = done.recv().await {
+                    cx.update(|cx| {
+                        storage_error("已停止记录，但未能清空历史。请检查数据库文件权限。", cx)
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+    // Dropping the old sender drains queued edits and then closes its connection.
+    cx.set_global(Session {
+        finished: previous.clone(),
+        ..Default::default()
+    });
+    if !config.enabled {
         return;
     }
-    let (tx, rx) = async_channel::bounded(16);
-    let path = Config::path().with_file_name("favorites.v1");
+    let Ok((worker, updates, finished)) = worker::Worker::start(config, previous) else {
+        storage_error("无法启动剪贴板存储，请重启应用。", cx);
+        return;
+    };
     let task = cx.spawn(async move |cx| {
-        // Take a baseline before loading favorites, so enabling never imports old clipboard data.
-        let mut seen = native::sequence();
-        let mut shelf = match smol::unblock({
-            let path = path.clone();
-            move || Shelf::load(&path)
-        })
-        .await
-        {
-            Ok(data) => data,
-            Err(_) => {
-                cx.update(|cx| {
-                    cx.global_mut::<Session>().error =
-                        Some("常用内容文件无法读取，已保留原文件，收藏暂不可用".into())
-                });
-                Shelf::default()
-            }
-        };
-        cx.update(|cx| cx.global_mut::<Session>().shelf = shelf.clone());
-        let mut failures = 0;
-        let mut checked = std::time::Instant::now();
-        loop {
-            let request = smol::future::or(async { rx.recv().await.ok() }, async {
-                smol::Timer::after(Duration::from_millis(220)).await;
-                None
-            })
-            .await;
-            let version = native::sequence();
-            if request.is_none() && version == seen && checked.elapsed() < Duration::from_secs(60) {
-                continue;
-            }
-            checked = std::time::Instant::now();
-            let edit = request.flatten();
-            let file = path.clone();
-            let config = cx.update(|cx| cx.global::<Runtime>().config.quick_clip.clone());
-            let (updated, result) = smol::unblock(move || {
-                let now = Utc::now();
-                let result = if let Some(edit) = edit {
-                    shelf.edit(edit, &file).map(|_| true)
-                } else if version == seen {
-                    Ok(shelf.prune(&config, now))
-                } else {
-                    native::snapshot(version).map(|content| match content {
-                        Some(item) => shelf.record(item, &config, now),
-                        None => shelf.prune(&config, now),
-                    })
-                };
-                (shelf, result)
-            })
-            .await;
-            shelf = updated;
-            if edit.is_none() {
-                if result.is_err() && failures < 3 {
-                    failures += 1;
-                    continue;
+        while let Ok(update) = updates.recv().await {
+            cx.update(|cx| match update {
+                Ok(shelf) => {
+                    let session = cx.global_mut::<Session>();
+                    session.shelf = shelf;
+                    session.loading = false;
+                    session.error = None;
                 }
-                seen = version;
-                failures = 0;
-            }
-            match result {
-                Ok(true) => cx.update(|cx| cx.global_mut::<Session>().shelf = shelf.clone()),
-                Err(e) if edit.is_some() => cx.update(|cx| {
-                    if let Some(h) = cx.global::<Session>().picker {
-                        let _ = h.update(cx, |_, w, cx| {
-                            ui::notify(w, format!("保存常用内容失败：{e}"), true, cx)
-                        });
-                    }
-                }),
-                _ => {}
-            }
+                Err(message) => storage_error(message, cx),
+            });
         }
     });
     let session = cx.global_mut::<Session>();
-    session.edits = Some(tx);
+    session.loading = true;
+    session.worker = Some(worker);
+    session.finished = Some(finished);
     session._task = Some(task);
 }
 
-fn edit(edit: Edit, w: &mut Window, cx: &mut App) -> bool {
-    let Some(session) = cx.try_global::<Session>() else {
-        return false;
-    };
-    if !matches!(edit, Edit::Clear | Edit::Delete(_))
-        && let Some(error) = &session.error
-    {
-        ui::notify(w, error.clone(), true, cx);
-        return false;
-    }
-    if session
-        .edits
-        .as_ref()
-        .is_some_and(|tx| tx.try_send(Some(edit)).is_ok())
-    {
-        true
-    } else {
-        ui::notify(w, "剪贴板忙，请重试", true, cx);
-        false
+fn storage_error(message: &str, cx: &mut App) {
+    let session = cx.global_mut::<Session>();
+    session.loading = false;
+    session.error = Some(message.into());
+    if let Some(handle) = session.picker.or(cx.global::<Runtime>().settings) {
+        let _ = handle.update(cx, |_, w, cx| ui::notify(w, message.to_owned(), true, cx));
     }
 }
+
+pub fn shutdown(cx: &mut App) -> Option<worker::Finished> {
+    cx.try_global::<Session>()?;
+    let session = cx.global_mut::<Session>();
+    session._task.take();
+    session.worker.take();
+    session.finished.take()
+}
+
+fn edit(edit: Edit, w: &mut Window, cx: &mut App) {
+    let Some(session) = cx.try_global::<Session>() else {
+        return;
+    };
+    let Some(reply) = session.worker.as_ref().and_then(|worker| worker.edit(edit)) else {
+        ui::notify(
+            w,
+            session
+                .error
+                .clone()
+                .unwrap_or_else(|| "剪贴板忙，请重试".into()),
+            true,
+            cx,
+        );
+        return;
+    };
+    let handle = w.window_handle();
+    cx.spawn(async move |cx| {
+        let result = reply.recv().await;
+        let (message, failed) = match result {
+            Ok(Ok(())) if matches!(edit, Edit::Clear) => {
+                ("已清空历史，常用内容已保留".to_owned(), false)
+            }
+            Ok(Ok(())) => return,
+            Ok(Err(e)) => (format!("剪贴板修改未保存：{e}"), true),
+            Err(_) => ("剪贴板存储不可用，请重启应用".to_owned(), true),
+        };
+        let _ = handle.update(cx, |_, w, cx| ui::notify(w, message, failed, cx));
+    })
+    .detach();
+}
+
 pub fn clear(w: &mut Window, cx: &mut App) {
-    if edit(Edit::Clear, w, cx) {
-        ui::notify(w, "已清空历史，常用内容已保留", false, cx);
-    }
+    edit(Edit::Clear, w, cx);
 }
 
 #[cfg(debug_assertions)]
@@ -186,8 +180,8 @@ pub fn fixture(image: image::RgbaImage, cx: &mut App) {
 }
 
 pub fn refresh(cx: &App) {
-    if let Some(tx) = cx.try_global::<Session>().and_then(|s| s.edits.as_ref()) {
-        let _ = tx.try_send(None);
+    if let Some(worker) = cx.try_global::<Session>().and_then(|s| s.worker.as_ref()) {
+        worker.refresh(cx.global::<Runtime>().config.quick_clip.clone());
     }
 }
 
@@ -248,7 +242,13 @@ fn show(target: Option<PasteTarget>, caret: Option<Anchor>, cx: &mut App) {
             let session = cx.global_mut::<Session>();
             session.picker = Some(handle);
             session.view = Some(view.downgrade());
-            let _ = handle.update(cx, |_, w, _| w.activate_window());
+            let error = session.error.clone();
+            let _ = handle.update(cx, |_, w, cx| {
+                w.activate_window();
+                if let Some(error) = error {
+                    ui::notify(w, error, true, cx);
+                }
+            });
         }
         Err(e) => app::status(cx, format!("打开快捷剪贴板失败：{e}")),
     }
@@ -1163,7 +1163,11 @@ impl Render for Picker {
         } else {
             "回车或双击复制"
         };
-        let empty = if !self.search.read(cx).value().is_empty() {
+        let empty = if cx.global::<Session>().loading {
+            "正在恢复剪贴板历史…"
+        } else if cx.global::<Session>().error.is_some() {
+            "剪贴板存储不可用"
+        } else if !self.search.read(cx).value().is_empty() {
             "没有匹配的内容"
         } else if self.starred {
             "点击历史条目旁的图钉，添加常用内容"

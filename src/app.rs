@@ -470,6 +470,7 @@ pub fn start(cx: &mut App, smoke_test: bool) {
     }
     cx.set_activation_policy(ActivationPolicy::Accessory);
     cx.on_app_quit(|cx| {
+        let clipboard = crate::quick_clip::shutdown(cx);
         if let Some(control) = cx.try_global::<HotkeyRetryControl>() {
             control.0.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -484,6 +485,9 @@ pub fn start(cx: &mut App, smoke_test: bool) {
             let _ = tray.close(cx);
         }
         async move {
+            if let Some(done) = clipboard {
+                let _ = done.recv().await;
+            }
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
             while controls
                 .iter()
