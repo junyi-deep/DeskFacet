@@ -1,5 +1,9 @@
 # 实际测试记录
 
+## 2026-12-17 · v0.1.14 GIF 预览测试
+
+v0.1.13 [Windows 日志](https://github.com/junyi-deep/simple-snip/actions/runs/50067741923/job/154354824047)显示预览线程在 `animation::stream` 发送帧，唤醒了默认拒绝外部线程的 GPUI 测试调度器。只为 `task_toolbar::save_tests::gif_save` 开启 `allow_parking`，本机单独重复运行 20 次均通过。v0.1.14 在 macOS ARM64 重新通过格式、版本、编译、Clippy、工作区测试（221 通过，5 项默认忽略）、调试构建和 6 项分发测试。下述原生窗口实测对应相同的应用保存逻辑。
+
 ## 2026-12-17 · v0.1.13 保存采集结果
 
 - macOS ARM64 本地格式、版本、锁定依赖工作区检查、Clippy（拒绝警告）、调试构建与 6 项分发测试通过。工作区 221 项通过，5 项原生环境或安装包测试默认忽略。

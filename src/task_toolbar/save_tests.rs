@@ -242,6 +242,9 @@ fn edited_long_save(cx: &mut TestAppContext) {
 }
 #[gpui_kit::test]
 fn gif_save(cx: &mut TestAppContext) {
+    // Unlike the static images, preview frames wake GPUI from a real decoder
+    // thread. Allow external I/O only in this test, before opening the preview.
+    cx.executor().allow_parking();
     exercise(cx, Case::Gif)
 }
 
