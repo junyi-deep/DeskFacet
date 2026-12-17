@@ -164,6 +164,7 @@ fn build(
                     control: Default::default(),
                     recording: false,
                     copying: false,
+                    saving: false,
                     message: if gif {
                         "调整帧率后，点击播放键开始录制"
                     } else {
@@ -242,7 +243,7 @@ fn capture_frame(
 }
 
 fn toolbar_placement(selected: Rect, screen: Rect, gif: bool) -> Rect {
-    let width = if gif { 454. } else { 512. };
+    let width = if gif { 454. } else { 544. };
     place_toolbar(
         selected,
         screen,
@@ -261,6 +262,7 @@ fn toolbar_placement(selected: Rect, screen: Rect, gif: bool) -> Rect {
 enum LongFinish {
     Edit,
     Copy,
+    Save,
 }
 
 struct TaskToolbar {
@@ -276,6 +278,7 @@ struct TaskToolbar {
     _rate_subscription: Subscription,
     recording: bool,
     copying: bool,
+    saving: bool,
     message: String,
     path: Option<PathBuf>,
     temporary: Option<Arc<tempfile::TempDir>>,
@@ -313,6 +316,9 @@ fn restore_trails(cx: &mut App) {
 }
 impl TaskToolbar {
     fn action(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.cancel.cancelled() || (self.saving && key != "escape") {
+            return false;
+        }
         match key {
             "escape" => self.close(cx),
             "l" => self.switch_mode(CaptureMode::Long, w, cx),
@@ -334,13 +340,14 @@ impl TaskToolbar {
             "3" if !self.gif && !self.locked() => self.sample(cx),
             "4" if !self.gif => self.finish_long_capture(LongFinish::Edit, cx),
             "5" if !self.gif => self.finish_long_capture(LongFinish::Copy, cx),
+            "6" if !self.gif => self.finish_long_capture(LongFinish::Save, cx),
             _ => return false,
         }
         cx.notify();
         true
     }
     fn locked(&self) -> bool {
-        self.recording || self.copying || self.pending.is_some()
+        self.recording || self.copying || self.saving || self.pending.is_some()
     }
     fn switch_mode(&mut self, mode: CaptureMode, _: &mut Window, cx: &mut Context<Self>) {
         if self.locked() || self.mode() == mode {
@@ -393,6 +400,17 @@ impl TaskToolbar {
         }
         match self.pending.take() {
             Some(LongFinish::Edit) => self.export_long_capture(cx),
+            Some(LongFinish::Save) => {
+                if self.stitch.as_ref().is_none_or(|s| s.frames < 2) {
+                    self.message = "尚未拼接到新内容，请继续滚动后再保存".into();
+                } else if let Some(stitch) = self.stitch.take() {
+                    let job =
+                        crate::save::start(stitch, crate::save::Kind::Image, cx, |s, path| {
+                            crate::save::write_image(&s.image, path)
+                        });
+                    self.await_save(job, |v, stitch| v.stitch = Some(stitch), cx);
+                }
+            }
             Some(LongFinish::Copy) => {
                 self.copy_long(cx, |image| NativeClipboard.write_image(image))
             }
@@ -511,57 +529,33 @@ impl TaskToolbar {
             return;
         };
         let temporary = self.temporary.clone();
-        let directory = cx.global::<Runtime>().config.save_directory.clone();
-        let picker = cx.prompt_for_new_path(
-            &directory,
-            Some(&format!(
-                "DeskFacet_{}.gif",
-                chrono::Local::now().format("%Y%m%d_%H%M%S")
-            )),
-        );
+        let job = crate::save::start(temporary, crate::save::Kind::Gif, cx, move |_, path| {
+            save_gif_file(&source, path)
+        });
+        self.await_save(job, |_, _| {}, cx);
+    }
+    fn await_save<T: 'static>(
+        &mut self,
+        job: Task<(T, crate::save::Outcome)>,
+        restore: impl FnOnce(&mut Self, T) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.saving = true;
+        self.message = "正在保存…".into();
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let _keep_temporary = temporary;
-            // The full-screen selection overlay is parked at the end of the UI turn.
-            smol::Timer::after(Duration::from_millis(90)).await;
-            let Ok(Ok(Some(mut path))) = picker.await else {
-                return;
-            };
-            if path.extension().is_none() {
-                path.set_extension("gif");
-            }
-            if !path
-                .extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case("gif"))
-            {
-                let _ = this.update(cx, |v, cx| {
-                    v.message = "请选择 .gif 文件".into();
-                    cx.notify();
-                });
-                return;
-            }
-            let destination = path.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move { save_gif_file(&source, &destination) })
-                .await;
-            if result.is_ok() {
-                cx.update(|cx| {
-                    if let Some(parent) = path.parent() {
-                        cx.global_mut::<Runtime>().config.save_directory = parent.to_path_buf();
-                        let _ = cx
-                            .global::<Runtime>()
-                            .config
-                            .save(&snip_core::config::Config::path());
-                    }
-                });
-            }
+            let (source, result) = job.await;
             let _ = this.update(cx, |v, cx| {
-                v.message = match result {
-                    Ok(()) => format!("GIF 已保存：{}", path.display()),
-                    Err(e) => format!("保存失败：{e}"),
-                };
-                cx.notify();
+                v.saving = false;
+                if v.cancel.cancelled() || cx.global::<Runtime>().capture_task != Some(v.handle) {
+                    return;
+                }
+                if result.completed(&mut v.message) {
+                    v.close(cx);
+                } else {
+                    restore(v, source);
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -1015,6 +1009,12 @@ impl Render for TaskToolbar {
         } else {
             self.summary.is_some() || self.busy
         };
+        let save = match (self.gif, cfg!(target_os = "macos")) {
+            (true, true) => "保存 GIF 并关闭 (5 / ⌘S / Ctrl+S)",
+            (true, false) => "保存 GIF 并关闭 (5 / Ctrl+S)",
+            (false, true) => "保存长截图并关闭 (6 / ⌘S / Ctrl+S)",
+            (false, false) => "保存长截图并关闭 (6 / Ctrl+S)",
+        };
         let copy = match (self.gif, cfg!(target_os = "macos")) {
             (true, true) => "复制 GIF 并关闭 (6 / ⌘C / Ctrl+C)",
             (true, false) => "复制 GIF 并关闭 (6 / Ctrl+C)",
@@ -1030,6 +1030,7 @@ impl Render for TaskToolbar {
                 label,
                 label,
                 Button::new(key)
+                    .debug_selector(move || format!("task-{icon}"))
                     .with_size(px(28.))
                     .tab_stop(true)
                     .when(primary, |b| b.primary())
@@ -1059,7 +1060,7 @@ impl Render for TaskToolbar {
                     } else {
                         action("4", "eye", "预览 GIF (4)", false, locked)
                     })
-                    .child(action("5", "save", "保存 GIF (5)", false, locked))
+                    .child(action("5", "save", save, false, locked))
                     .child(action("6", "copy", copy, true, locked));
             } else {
                 controls = controls
@@ -1112,7 +1113,8 @@ impl Render for TaskToolbar {
                     false,
                     self.summary.is_none() || unavailable,
                 ))
-                .child(action("5", "copy", copy, false, !can_copy || locked));
+                .child(action("5", "copy", copy, false, !can_copy || locked))
+                .child(action("6", "save", save, false, !can_copy || locked));
         }
         let close = if self.recording {
             "取消录制 (Esc)"
@@ -1134,6 +1136,14 @@ impl Render for TaskToolbar {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
                 let key = &e.keystroke;
+                if crate::save::shortcut(key) {
+                    if !e.is_held && can_copy && !v.locked() {
+                        v.action(if v.gif { "5" } else { "6" }, w, cx);
+                    }
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if can_copy
                     && !e.is_held
                     && key.key == "c"
@@ -1696,3 +1706,6 @@ mod tests {
         assert_eq!(controls.intersect(screen), controls);
     }
 }
+
+#[cfg(test)]
+mod save_tests;

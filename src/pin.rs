@@ -409,7 +409,7 @@ impl PinView {
     }
     fn save_as(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = &self.editor {
-            editor.update(cx, |v, cx| v.export(1, cx));
+            editor.update(cx, |v, cx| v.save(true, cx));
         } else if let Some(animation) = &self.animation {
             app::save_gif(animation.source.clone(), self.id, cx);
         } else {
@@ -1494,6 +1494,15 @@ mod tests {
         assert!(cx.did_prompt_for_new_path());
         cx.simulate_new_path_selection(|_| None);
         cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(cx.global::<Runtime>().pins.contains_key(&1));
+            view.update(cx, |v, cx| v.save_as(cx));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pin.png");
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        assert!(image::open(path).is_ok());
         cx.update(|cx| assert!(cx.global::<Runtime>().pins.contains_key(&1)));
     }
 

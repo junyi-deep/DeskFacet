@@ -14,7 +14,7 @@ use snip_core::{
 use snip_platform::{
     CapturedDisplay, ClipboardProvider, NativeCapture, NativeClipboard, ScreenCapture, WindowStyle,
 };
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
@@ -63,7 +63,6 @@ pub enum Event {
     PinNotice(u64, String),
     Status(String),
     ScreenPermissionDenied,
-    Saved(anyhow::Result<PathBuf>),
 }
 /// Freeze every display once before showing an overlay. Moving between
 /// screens reuses that snapshot so the previous overlay never enters it.
@@ -902,9 +901,10 @@ pub(crate) fn handle(event: Event, cx: &mut App) {
         Event::ClosePin(id) => close_pin(id, cx),
         Event::RevealPin(id) => reveal_pin(id, cx),
         Event::CloseTask(handle) => {
-            if cx.global::<Runtime>().capture_task == Some(handle) {
-                cx.global_mut::<Runtime>().capture_task = None;
+            if cx.global::<Runtime>().capture_task != Some(handle) {
+                return;
             }
+            cx.global_mut::<Runtime>().capture_task = None;
             let _ = handle.update(cx, |_, w, cx| {
                 crate::window_pool::park(crate::window_pool::Role::Task, w, cx)
             });
@@ -943,14 +943,10 @@ pub(crate) fn handle(event: Event, cx: &mut App) {
                 view.update(cx, |v, cx| v.finish_editor(cx));
             }
         }
-        Event::Edit(image) => open_editor(image, cx),
-        Event::Recognize(image) => open_editor_with_ocr(image, true, cx),
+        Event::Edit(image) => open_editor(image, cx, |editor, _| editor.long_result = true),
+        Event::Recognize(image) => open_editor(image, cx, crate::editor::EditorView::recognize),
         Event::ScreenPermissionDenied => screen_permission_dialog(cx),
         Event::Status(s) => status(cx, s),
-        Event::Saved(result) => match result {
-            Ok(path) => status(cx, format!("已保存 {}", path.display())),
-            Err(e) => status(cx, format!("保存失败: {e}")),
-        },
     }
 }
 fn start_capture(mode: CaptureMode, cx: &mut App) {
@@ -1239,17 +1235,18 @@ pub fn open_settings(cx: &mut App) {
     }
     crate::effects::raise(cx);
 }
-pub fn open_editor(image: Arc<image::RgbaImage>, cx: &mut App) {
-    open_editor_with_ocr(image, false, cx);
-}
-fn open_editor_with_ocr(image: Arc<image::RgbaImage>, recognize: bool, cx: &mut App) {
+fn open_editor(
+    image: Arc<image::RgbaImage>,
+    cx: &mut App,
+    init: impl FnOnce(&mut crate::editor::EditorView, &mut Context<crate::editor::EditorView>),
+) {
     cx.activate(true);
     let id = cx.global::<Runtime>().next_pin;
     cx.global_mut::<Runtime>().next_pin += 1;
     match PinView::open(id, image, true, cx) {
         Ok((handle, view)) => {
-            if recognize && let Some(editor) = view.read(cx).editor() {
-                editor.update(cx, |v, cx| v.recognize(cx));
+            if let Some(editor) = view.read(cx).editor() {
+                editor.update(cx, init);
             }
             cx.global_mut::<Runtime>()
                 .pins
@@ -1294,76 +1291,18 @@ pub fn save_gif(source: crate::animation::Source, pin: u64, cx: &mut App) {
     .detach();
 }
 pub fn save_image(image: Arc<image::RgbaImage>, cx: &App) {
-    let directory = cx.global::<Runtime>().config.save_directory.clone();
-    let name = format!(
-        "DeskFacet_{}.{}",
-        chrono::Local::now().format("%Y%m%d_%H%M%S"),
-        cx.global::<Runtime>().config.format
-    );
-    let picker = cx.prompt_for_new_path(&directory, Some(&name));
-    cx.spawn(async move |cx| match picker.await {
-        Ok(Ok(Some(path))) => cx.update(|cx| {
-            let extension = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if !matches!(extension.as_str(), "png" | "jpg" | "jpeg") {
-                status(cx, "请选择 .png 或 .jpg 文件名");
-                return;
-            }
-            if let Some(parent) = path.parent() {
-                cx.global_mut::<Runtime>().config.save_directory = parent.to_path_buf();
-                if !crate::is_docs_demo()
-                    && let Err(error) = cx.global::<Runtime>().config.save(&Config::path())
-                {
-                    status(cx, format!("保存位置记忆失败：{error}"));
-                }
-            }
-            write_image_to(image, path, cx);
-        }),
-        Ok(Ok(None)) => {}
-        _ => cx.update(|cx| status(cx, "无法打开保存对话框")),
+    let task = crate::save::start(image, crate::save::Kind::Image, cx, |image, path| {
+        crate::save::write_image(image, path)
+    });
+    cx.spawn(async move |cx| {
+        let (_, result) = task.await;
+        if !matches!(result, crate::save::Outcome::Cancelled) {
+            let mut message = String::new();
+            result.completed(&mut message);
+            cx.update(|cx| status(cx, message));
+        }
     })
     .detach();
-}
-fn write_image_to(image: Arc<image::RgbaImage>, path: PathBuf, cx: &App) {
-    let config = cx.global::<Runtime>().config.clone();
-    let tx = cx.global::<Runtime>().tx.clone();
-    std::thread::spawn(move || {
-        let result =
-            (|| -> anyhow::Result<PathBuf> {
-                std::fs::create_dir_all(&config.save_directory)?;
-                let mut data = std::io::Cursor::new(Vec::new());
-                if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                    e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg")
-                }) {
-                    image::DynamicImage::ImageRgba8((*image).clone())
-                        .to_rgb8()
-                        .write_to(&mut data, image::ImageFormat::Jpeg)?;
-                } else {
-                    image.write_to(&mut data, image::ImageFormat::Png)?;
-                }
-                snip_core::config::atomic_write(&path, data.get_ref())?;
-                if crate::is_docs_demo() {
-                    return Ok(path);
-                }
-                let history_path = snip_core::history::History::path();
-                let mut history = snip_core::history::History::load(&history_path);
-                history.record(
-                    snip_core::history::Entry {
-                        path: path.clone(),
-                        created: chrono::Local::now().to_rfc3339(),
-                    },
-                    config.history_limit,
-                );
-                if let Err(e) = history.save(&history_path) {
-                    tracing::warn!("历史索引保存失败: {e}");
-                }
-                Ok(path)
-            })();
-        let _ = tx.send_blocking(Event::Saved(result));
-    });
 }
 
 /// Native integration probe. Does not synthesize input or grant permissions.

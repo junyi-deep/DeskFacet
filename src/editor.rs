@@ -268,6 +268,8 @@ pub struct EditorView {
     ocr_scanning: bool,
     cancel: Cancellation,
     session_cancel: Cancellation,
+    saving: bool,
+    pub(crate) long_result: bool,
 }
 impl Drop for EditorView {
     fn drop(&mut self) {
@@ -463,6 +465,8 @@ impl EditorView {
             ocr_scanning: false,
             cancel: Cancellation::default(),
             session_cancel: Cancellation::default(),
+            saving: false,
+            long_result: false,
         }
     }
     fn remember(&mut self, cx: &mut Context<Self>) {
@@ -602,7 +606,7 @@ impl EditorView {
                 self.refresh(cx);
             }
             "c" if modifier && self.ocr.is_none() && !self.ocr_scanning => self.export(0, cx),
-            "s" if modifier => self.export(1, cx),
+
             "backspace" | "delete" => {
                 if let Some(i) = self.selected.take().filter(|i| *i < self.doc.objects.len()) {
                     self.doc.checkpoint();
@@ -1184,9 +1188,15 @@ impl EditorView {
     }
 
     fn commit_text(&mut self, cx: &mut Context<Self>) {
-        let Some(anchor) = self.text_anchor.take() else {
+        let Some((p, text)) = self.pending_text(cx) else {
             return;
         };
+        self.text_anchor = None;
+        let index = self.text_index.take();
+        self.commit_text_at(p, index, self.text_tool, text, cx);
+    }
+    fn pending_text(&self, cx: &App) -> Option<(ImagePoint, String)> {
+        let anchor = self.text_anchor?;
         let text = self.text.read(cx).value().to_string();
         let p = if self.text_index.is_some() {
             anchor
@@ -1195,8 +1205,31 @@ impl EditorView {
                 self.inline_text_position(anchor, self.inline_text_size(&text, self.width)),
             )
         };
-        let index = self.text_index.take();
-        self.commit_text_at(p, index, self.text_tool, text, cx);
+        Some((p, text))
+    }
+    fn text_annotation(&self, p: ImagePoint, tool: Tool, text: String) -> Annotation {
+        let font = self.width * 6. + 12.;
+        let size = if tool == Tool::Text {
+            self.inline_text_size(&text, self.width)
+        } else {
+            size(px(text_width(&text, font)), px(font * 1.3))
+        };
+        Annotation {
+            tool,
+            points: vec![
+                p,
+                ImagePoint::new(p.x + f32::from(size.width), p.y + f32::from(size.height)),
+            ],
+            color: self.color,
+            width: self.width,
+            text,
+            arrow_style: ArrowStyle::default(),
+            watermark: if tool == Tool::Watermark {
+                self.watermark.clone()
+            } else {
+                Default::default()
+            },
+        }
     }
 
     fn commit_text_at(
@@ -1208,28 +1241,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         if !text.trim().is_empty() {
-            let font = self.width * 6. + 12.;
-            let size = if tool == Tool::Text {
-                self.inline_text_size(&text, self.width)
-            } else {
-                size(px(text_width(&text, font)), px(font * 1.3))
-            };
-            let a = Annotation {
-                tool,
-                points: vec![
-                    p,
-                    ImagePoint::new(p.x + f32::from(size.width), p.y + f32::from(size.height)),
-                ],
-                color: self.color,
-                width: self.width,
-                text,
-                arrow_style: ArrowStyle::default(),
-                watermark: if tool == Tool::Watermark {
-                    self.watermark.clone()
-                } else {
-                    Default::default()
-                },
-            };
+            let a = self.text_annotation(p, tool, text);
             self.pending_annotations
                 .push((a.clone(), self.generation + 1));
             if let Some(i) = index.filter(|i| *i < self.doc.objects.len()) {
@@ -1430,6 +1442,104 @@ impl EditorView {
             action
         }
     }
+    // Do not commit an inline edit, end a polyline or change undo history just
+    // to open a save dialog. Render the pending edits into a private snapshot.
+    fn save_snapshot(&self, cx: &App) -> Document {
+        let mut doc = self.doc.render_snapshot();
+        if let Some((p, text)) = self.pending_text(cx) {
+            let index = self
+                .text_index
+                .filter(|i| *i < doc.objects.len())
+                .unwrap_or(doc.objects.len());
+            if index < doc.objects.len() {
+                doc.objects.remove(index);
+            }
+            if !text.trim().is_empty() {
+                doc.objects
+                    .insert(index, self.text_annotation(p, self.text_tool, text));
+            }
+        }
+        if let Some(mut draft) = self.draft.clone() {
+            if draft.tool == Tool::Polyline {
+                draft.points.dedup();
+            }
+            if draft.points.len() > 1 {
+                doc.objects.push(draft);
+            }
+        }
+        doc
+    }
+    fn save_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if !e.is_held {
+            self.save(false, cx);
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+    }
+    pub(crate) fn save(&mut self, save_as: bool, cx: &mut Context<Self>) {
+        if self.saving || self.session_cancel.cancelled() {
+            return;
+        }
+        self.saving = true;
+        let doc = self.save_snapshot(cx);
+        let transform = self.transform;
+        let revision = self.generation;
+        let inline = self.pending_text(cx);
+        let points = self.draft.as_ref().map(|a| a.points.clone());
+        let job = crate::save::start((), crate::save::Kind::Image, cx, move |_, path| {
+            let (_, image) = render_document(doc, transform)?;
+            crate::save::write_image(&image, path)
+        });
+        self.message = "正在保存…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (_, outcome) = job.await;
+            let _ = this.update(cx, |v, cx| {
+                v.saving = false;
+                cx.notify();
+                if !outcome.completed(&mut v.message) || save_as || v.session_cancel.cancelled() {
+                    return;
+                }
+                if revision != v.generation
+                    || inline != v.pending_text(cx)
+                    || points.as_ref() != v.draft.as_ref().map(|a| &a.points)
+                {
+                    v.message = "已保存之前的版本，后续修改尚未保存".into();
+                    return;
+                }
+                let owner = cx.entity();
+                match v.host {
+                    EditorHost::Capture
+                        if cx
+                            .try_global::<ActiveCaptureEditor>()
+                            .and_then(|a| a.0.upgrade())
+                            .as_ref()
+                            == Some(&owner)
+                            && cx.global::<Runtime>().overlays.contains(&v.texture_window) =>
+                    {
+                        app::close_overlays(cx)
+                    }
+                    EditorHost::Pin(id) if v.long_result => {
+                        cx.defer(move |cx| {
+                            if cx
+                                .global::<Runtime>()
+                                .pins
+                                .get(&id)
+                                .and_then(|pin| pin.view.read(cx).editor())
+                                .as_ref()
+                                == Some(&owner)
+                            {
+                                app::close_pin(id, cx);
+                            }
+                        });
+                    }
+                    _ => {}
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn export(&mut self, action: u8, cx: &mut Context<Self>) {
         let action = self.export_action(action);
         self.commit_text(cx);
@@ -1475,7 +1585,7 @@ impl EditorView {
                         v.copied(result.map_err(|e| format!("复制失败: {e}")), cx);
                     });
                 }
-                1 => cx.update(|cx| app::save_image(image, cx)),
+
                 2 => {
                     let prepared = cx
                         .background_executor()
@@ -2394,7 +2504,7 @@ impl EditorView {
                     match name {
                         "undo" => design::shortcut("Z", "⌘Z"),
                         "redo" => design::shortcut("Shift+Z", "⇧⌘Z"),
-                        "save" => design::shortcut("S", "⌘S"),
+                        "save" => design::shortcut("S", "⌘S / Ctrl+S"),
                         "copy" => design::shortcut("C", "⌘C"),
                         "close" => "Esc".into(),
                         "done" => "Space".into(),
@@ -2403,6 +2513,8 @@ impl EditorView {
                     }
                 ),
                 Button::new(("action", i))
+                    .debug_selector(move || format!("annotation-{name}"))
+                    .disabled(name == "save" && self.saving)
                     .small()
                     .flex_shrink_0()
                     .ghost()
@@ -2432,7 +2544,7 @@ impl EditorView {
                                 v.refresh(cx);
                             }
                             "ocr" => v.request_recognition(w, cx),
-                            "save" => v.export(1, cx),
+                            "save" => v.save(false, cx),
                             "copy" => v.export(0, cx),
                             "pin" => v.export(2, cx),
                             "done" => v.export(3, cx),
@@ -3413,7 +3525,9 @@ impl Render for EditorView {
                 cx.stop_propagation();
             }))
             .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
-                if e.keystroke.key == "escape" && v.ocr_focused(w, cx) {
+                if crate::save::shortcut(&e.keystroke) {
+                    v.save_key(e, w, cx);
+                } else if e.keystroke.key == "escape" && v.ocr_focused(w, cx) {
                     v.focus.focus(w, cx);
                     cx.stop_propagation();
                 } else if e.keystroke.key == "escape" {
@@ -3730,7 +3844,11 @@ impl Render for FloatingToolbar {
                 }
             }))
             .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
-                if e.keystroke.key == "escape" {
+                if crate::save::shortcut(&e.keystroke)
+                    && let Some(editor) = &v.editor
+                {
+                    editor.update(cx, |v, cx| v.save_key(e, w, cx));
+                } else if e.keystroke.key == "escape" {
                     if let Some(editor) = &v.editor {
                         if editor.read(cx).ocr_focused(w, cx) {
                             v.focus.focus(w, cx);
@@ -5529,6 +5647,61 @@ mod tests {
                 "first-glyph scroll {input_offset:?}, draft {frame:?} → {edited:?}, committed {bounds:?} at {scale}×",
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn save_tests_pending_text_survives_cancel_and_new_edits(cx: &mut TestAppContext) {
+        let (window, editor) = editor(cx);
+        let _rx = cx.update(crate::app::init_test_runtime);
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            let rt = cx.global_mut::<crate::app::Runtime>();
+            rt.overlays.push(window);
+            rt.config.save_directory = dir.path().to_owned();
+            cx.set_global(super::ActiveCaptureEditor(editor.downgrade()));
+            window
+                .update(cx, |_, w, cx| {
+                    editor.update(cx, |v, cx| {
+                        v.host = EditorHost::Capture;
+                        v.begin_text(ImagePoint::new(100., 80.), None, w, cx);
+                        v.text.update(cx, |i, cx| i.set_value("keep", w, cx));
+                    });
+                    let _ = w.draw(cx);
+                    w.simulate_next_frame(cx);
+                    let _ = w.draw(cx);
+                })
+                .unwrap();
+        });
+        for cancel in [true, false] {
+            cx.simulate_keystrokes(window, "ctrl-s");
+            cx.run_until_parked();
+            assert!(cx.did_prompt_for_new_path());
+            if !cancel {
+                cx.update(|cx| {
+                    window
+                        .update(cx, |_, w, cx| {
+                            editor
+                                .read(cx)
+                                .text
+                                .clone()
+                                .update(cx, |i, cx| i.set_value("new draft", w, cx));
+                        })
+                        .unwrap()
+                });
+            }
+            cx.simulate_new_path_selection(|_| (!cancel).then(|| dir.path().join("snapshot.png")));
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let v = editor.read(cx);
+                assert!(v.text_anchor.is_some() && v.doc.objects.is_empty() && !v.saving);
+                assert_eq!(
+                    v.text.read(cx).value().to_string(),
+                    if cancel { "keep" } else { "new draft" }
+                );
+                assert_eq!(cx.global::<crate::app::Runtime>().overlays, vec![window]);
+            });
+        }
+        assert!(image::open(dir.path().join("snapshot.png")).is_ok());
     }
 
     #[gpui_kit::test]
