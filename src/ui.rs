@@ -17,6 +17,7 @@ gpui_kit::assets::icon_assets!(
         CaseSensitive,
         Circle,
         ClipboardList,
+        ClipboardPaste,
         Copy,
         Star,
         Trash,

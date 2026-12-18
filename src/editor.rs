@@ -1847,6 +1847,21 @@ impl EditorView {
         })
         .detach();
     }
+    fn ocr_clipboard_action(&mut self, paste: bool, w: &mut Window, cx: &mut Context<Self>) {
+        // Keep the caret and the editor's undo history, including in the pin's
+        // separate toolbar window. Dispatch on the field, not the canvas.
+        self.ocr_field.update(cx, |field, cx| field.focus(w, cx));
+        if paste {
+            w.dispatch_action(Box::new(gpui_kit::component::input::Paste), cx);
+        } else if self.ocr_field.read(cx).is_copyable() {
+            w.dispatch_action(Box::new(gpui_kit::component::input::Copy), cx);
+            self.toast_last.clear();
+            self.message = "已复制选中文字".into();
+            cx.notify();
+        } else {
+            self.copy_ocr(false, cx);
+        }
+    }
     fn copy_ocr(&mut self, table: bool, cx: &mut Context<Self>) {
         let Some(result) = &self.ocr else {
             return;
@@ -3084,6 +3099,7 @@ impl EditorView {
         let observer = editor.clone();
         design::panel(cx)
             .id("ocr-result")
+            .key_context("OcrResult")
             .debug_selector(|| "annotation-ocr-panel".to_string())
             .relative()
             .w(self.ocr_width())
@@ -3120,7 +3136,9 @@ impl EditorView {
                             .gap_2()
                             .items_center()
                             .child(action_icon("ocr").size(px(13.)))
-                            .child(div().min_w_0().text_ellipsis().child("识别结果")),
+                            .when(self.ocr_width() >= px(340.), |d| {
+                                d.child(div().min_w_0().text_ellipsis().child("识别结果"))
+                            }),
                     )
                     .child(
                         div()
@@ -3212,15 +3230,37 @@ impl EditorView {
                                     .on_click(cx.listener(|v, _, _, cx| v.copy_ocr(true, cx))),
                             ))
                             .child(crate::ui::tipped(
+                                "ocr-paste-tip",
+                                if cfg!(target_os = "macos") {
+                                    "粘贴到光标处或替换选区 (⌘V)"
+                                } else {
+                                    "粘贴到光标处或替换选区 (Ctrl+V)"
+                                },
+                                Button::new("ocr-paste")
+                                    .debug_selector(|| "ocr-paste".into())
+                                    .xsmall()
+                                    .ghost()
+                                    .tab_stop(true)
+                                    .icon(Icon::new(gpui_kit::assets::IconName::ClipboardPaste))
+                                    .accessibility_label("粘贴文本")
+                                    .on_click(cx.listener(|v, _, w, cx| {
+                                        v.ocr_clipboard_action(true, w, cx)
+                                    })),
+                            ))
+                            .child(crate::ui::tipped(
                                 "ocr-copy-tip",
-                                "复制识别结果",
+                                "复制选中文字，无选区时复制全部",
                                 Button::new("ocr-copy")
+                                    .debug_selector(|| "ocr-copy".into())
                                     .xsmall()
                                     .ghost()
                                     .disabled(empty)
                                     .icon(action_icon("copy"))
-                                    .accessibility_label("复制识别结果")
-                                    .on_click(cx.listener(|v, _, _, cx| v.copy_ocr(false, cx))),
+                                    .tab_stop(true)
+                                    .accessibility_label("复制选中文字或全部识别结果")
+                                    .on_click(cx.listener(|v, _, w, cx| {
+                                        v.ocr_clipboard_action(false, w, cx)
+                                    })),
                             )),
                     ),
             )
@@ -4850,6 +4890,104 @@ mod tests {
             );
             assert!(editor.read(cx).has_ocr_result());
         });
+        let paste = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
+        cx.simulate_keystrokes(window, "right");
+        cx.simulate_keystrokes(window, paste);
+        cx.run_until_parked();
+        visual.update(|w, cx| {
+            let _ = w.draw(cx);
+            let v = editor.read(cx);
+            assert!(v.ocr_focused(w, cx));
+            assert_eq!(v.current_ocr_text(cx).as_str(), "fifirst second\nthird");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn ocr_copy_button_keeps_selected_text_for_paste(cx: &mut TestAppContext) {
+        use gpui_kit::VisualTestContext;
+        let (window, editor) = editor(cx);
+        let mut visual = VisualTestContext::from_window(window, cx);
+        visual.update(|w, cx| {
+            editor.update(cx, |v, cx| {
+                v.host = EditorHost::Capture;
+                v.fixture_ocr_text("你好 world", cx);
+            });
+            let _ = w.draw(cx);
+            let field = editor.read(cx).ocr_field.clone();
+            field.update(cx, |field, cx| field.focus(w, cx));
+            let _ = w.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(
+            window,
+            if cfg!(target_os = "macos") {
+                "cmd-a left shift-right shift-right"
+            } else {
+                "ctrl-a left shift-right shift-right"
+            },
+        );
+        visual.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
+        let copy = visual.debug_bounds("ocr-copy").unwrap().center();
+        visual.simulate_click(copy, Default::default());
+        cx.run_until_parked();
+        visual.update(|w, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+                Some("你好")
+            );
+            assert!(editor.read(cx).ocr_focused(w, cx));
+        });
+        cx.simulate_keystrokes(window, "right");
+        let paste = visual.debug_bounds("ocr-paste").unwrap().center();
+        visual.simulate_click(paste, Default::default());
+        cx.run_until_parked();
+        visual.update(|w, cx| {
+            let v = editor.read(cx);
+            assert!(v.ocr_focused(w, cx));
+            assert_eq!(v.current_ocr_text(cx).as_str(), "你好你好 world");
+            assert!(v.ocr_has_uncopied_edits(cx));
+        });
+        cx.simulate_keystrokes(
+            window,
+            if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            },
+        );
+        cx.update(|cx| assert_eq!(editor.read(cx).current_ocr_text(cx).as_str(), "你好 world"));
+        cx.simulate_keystrokes(
+            window,
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+        );
+        cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem { entries: vec![] }));
+        visual.simulate_click(paste, Default::default());
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(editor.read(cx).current_ocr_text(cx).as_str(), "你好 world");
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("新内容\nline 2".into()));
+        });
+        visual.simulate_click(paste, Default::default());
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(
+                editor.read(cx).current_ocr_text(cx).as_str(),
+                "新内容\nline 2"
+            )
+        });
+        visual.simulate_click(copy, Default::default());
+        cx.run_until_parked();
+        cx.update(|cx| assert!(!editor.read(cx).ocr_has_uncopied_edits(cx)));
     }
 
     #[gpui_kit::test]

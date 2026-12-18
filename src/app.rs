@@ -338,6 +338,16 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
     #[cfg(target_os = "macos")]
     cx.bind_keys([
+        KeyBinding::new(
+            "ctrl-c",
+            gpui_kit::component::input::Copy,
+            Some("OcrResult > Input"),
+        ),
+        KeyBinding::new(
+            "ctrl-v",
+            gpui_kit::component::input::Paste,
+            Some("OcrResult > Input"),
+        ),
         KeyBinding::new("cmd-w", CloseSelectedPin, Some("PinWindow")),
         KeyBinding::new("cmd-w", CloseSelectedPin, Some("AnnotationTools")),
     ]);

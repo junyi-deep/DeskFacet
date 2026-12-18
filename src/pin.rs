@@ -1234,6 +1234,56 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn pin_ocr_pastes_only_into_the_floating_result_editor(cx: &mut TestAppContext) {
+        let rx = setup(cx);
+        let (_, view) = pin(cx, 1, true);
+        let toolbar = cx.update(|cx| {
+            let editor = view.read(cx).editor.clone().unwrap();
+            editor.update(cx, |editor, cx| editor.fixture_ocr_text("alpha beta", cx));
+            view.update(cx, |v, cx| v.focus_toolbar(cx));
+            view.read(cx).toolbar.unwrap()
+        });
+        let mut tools = VisualTestContext::from_window(toolbar, cx);
+        cx.run_until_parked();
+        tools.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
+        let bounds = tools.debug_bounds("annotation-ocr-panel").unwrap();
+        tools.simulate_click(bounds.center(), Default::default());
+        cx.simulate_keystrokes(
+            toolbar,
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+        );
+        cx.simulate_keystrokes(toolbar, "left shift-right ctrl-c right ctrl-v");
+        cx.update(|cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+                Some("a")
+            )
+        });
+        cx.simulate_keystrokes(
+            toolbar,
+            if cfg!(target_os = "macos") {
+                "cmd-a cmd-c"
+            } else {
+                "ctrl-a ctrl-c"
+            },
+        );
+        cx.update(|cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+                Some("aalpha beta")
+            );
+            assert!(rx.try_recv().is_err());
+            assert!(view.read(cx).doc.objects.is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
     fn pending_ocr_keeps_the_pin_editor_when_focus_changes(cx: &mut TestAppContext) {
         let rx = setup(cx);
         let (_, view) = pin(cx, 1, true);
