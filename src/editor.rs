@@ -219,6 +219,7 @@ pub struct EditorView {
     arrow_style: ArrowStyle,
     pointer: Option<Point<Pixels>>,
     text_anchor: Option<ImagePoint>,
+    text_drag: Option<(ImagePoint, ImagePoint)>,
     text_system: Arc<WindowTextSystem>,
     next_number: u32,
     size_input: Entity<InputState>,
@@ -299,7 +300,16 @@ impl EditorView {
         let style = preferences.style(initial_tool);
         let focus = cx.focus_handle();
         focus.focus(w, cx);
-        let text = cx.new(|cx| TextareaState::new(w, cx).soft_wrap(false));
+        let text = cx.new(|cx| {
+            let mut input = TextareaState::new(w, cx).soft_wrap(false);
+            // Bare Textarea does not inherit the component input selection token.
+            input.set_editor_style(gpui_kit::base::input::InputEditorStyle {
+                selection: rgb(0x398bff).into(),
+                caret: rgb(0x1671ed).into(),
+                ..Default::default()
+            });
+            input
+        });
         let watermark_input = cx.new(|cx| InputState::new(w, cx).placeholder("输入文字水印"));
         let watermark_subscription = cx.subscribe(&watermark_input, |v, field, event, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -321,9 +331,23 @@ impl EditorView {
                 SliderEvent::Release(_) => v.rotating_watermark = false,
                 _ => {}
             });
-        let text_subscription = cx.subscribe(&text, |v, _, event: &InputEvent, cx| {
-            if v.text_anchor.is_some() && matches!(event, InputEvent::Change) {
-                cx.notify();
+        // IME marked text notifies the entity without emitting InputEvent::Change.
+        // Resize the field for preedit as well as commits, but ignore caret blinks.
+        let mut last_value = SharedString::default();
+        let text_subscription = cx.observe(&text, move |v, field, cx| {
+            if v.text_anchor.is_some() {
+                let value = field.read(cx).value();
+                if last_value != value {
+                    // The field grows to fit its content. A scroll position
+                    // from a longer preedit would hide the committed glyphs.
+                    last_value = value;
+                    if field.read(cx).scroll_offset() != Point::default() {
+                        field.update(cx, |input, cx| {
+                            input.set_scroll_offset(Point::default(), cx)
+                        });
+                    }
+                    cx.notify();
+                }
             }
         });
         let size_input = cx.new(|cx| {
@@ -412,6 +436,7 @@ impl EditorView {
             arrow_style: style.arrow,
             pointer: None,
             text_anchor: None,
+            text_drag: None,
             text_system: w.text_system().clone(),
             text_index: None,
             text_tool: Tool::Text,
@@ -541,7 +566,8 @@ impl EditorView {
             return;
         }
         if self.text_anchor.is_some() {
-            if e.keystroke.key == "escape" {
+            if e.keystroke.key == "escape" && !self.composing(w, cx) {
+                self.text_drag = None;
                 self.text_anchor = None;
                 self.text_index = None;
                 self.refresh(cx);
@@ -810,6 +836,12 @@ impl EditorView {
             f32::from(p.y - self.origin.y) / self.scale,
         ))
     }
+    fn composing(&self, w: &mut Window, cx: &mut App) -> bool {
+        self.text_anchor.is_some()
+            && self
+                .text
+                .update(cx, |field, cx| field.marked_text_range(w, cx).is_some())
+    }
     fn begin_text(
         &mut self,
         p: ImagePoint,
@@ -819,6 +851,7 @@ impl EditorView {
     ) {
         self.commit_text(cx);
         let existing = index.and_then(|i| self.doc.objects.get(i)).cloned();
+        self.selected = None;
         self.text_anchor = Some(existing.as_ref().map_or(p, |a| a.points[0]));
         self.text_index = index;
         self.text_tool = existing.as_ref().map_or(Tool::Text, |a| a.tool);
@@ -840,6 +873,23 @@ impl EditorView {
             let _ = editor.update(cx, |v, cx| {
                 if v.text_anchor.is_some() {
                     v.text.update(cx, |input, cx| input.focus(w, cx));
+                    #[cfg(all(target_os = "macos", not(test)))]
+                    {
+                        // A borderless overlay or reused pin may still have the
+                        // toolbar's text context. Wait for GPUI's input handler.
+                        let field = v.text.downgrade();
+                        w.on_next_frame(move |w, cx| {
+                            if field
+                                .upgrade()
+                                .is_some_and(|f| f.read(cx).focus_handle(cx).is_focused(w))
+                                && let Ok(handle) = app::raw(w)
+                                && let Err(e) = snip_platform::focus_text_input(handle)
+                            {
+                                tracing::debug!("文字输入上下文不可用: {e}");
+                            }
+                        });
+                        w.refresh();
+                    }
                 }
             });
         });
@@ -1191,6 +1241,7 @@ impl EditorView {
         let Some((p, text)) = self.pending_text(cx) else {
             return;
         };
+        self.text_drag = None;
         self.text_anchor = None;
         let index = self.text_index.take();
         self.commit_text_at(p, index, self.text_tool, text, cx);
@@ -1327,9 +1378,10 @@ impl EditorView {
                 .pointer
                 .is_some_and(|p| self.geometry_handle_at(p + self.origin).is_some())
     }
-    fn cursor_indicator(&self, accent: Hsla) -> Option<AnyElement> {
+    fn cursor_indicator(&self, accent: Hsla, movable: bool) -> Option<AnyElement> {
         let p = self.pointer?;
         if self.text_anchor.is_some()
+            || movable
             || (self.tool == Tool::Select || self.tool.is_text())
             || self.ocr.is_some()
             || self.over_geometry_handle()
@@ -1894,6 +1946,59 @@ impl EditorView {
         cx.notify();
     }
 
+    // Normal drawing hits the ink, not the empty bounding box of a diagonal
+    // line. The current shape can also be grabbed from its interior.
+    fn movable_at(&self, p: ImagePoint) -> Option<usize> {
+        if self.tool == Tool::Select {
+            return self.doc.hit(p);
+        }
+        if matches!(self.tool, Tool::Mosaic | Tool::Blur | Tool::Eraser) || self.draft.is_some() {
+            return None;
+        }
+        let padding = 4. / self.scale.max(0.01);
+        self.doc
+            .objects
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, a)| {
+                if matches!(a.tool, Tool::Mosaic | Tool::Blur) {
+                    return None;
+                }
+                let interior = self.selected == Some(i) || a.tool == self.tool;
+                a.hit_ink(p, padding, interior).then_some(i)
+            })
+    }
+
+    fn select_for_drag(
+        &mut self,
+        i: usize,
+        p: ImagePoint,
+        clicks: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = Some(i);
+        let a = &self.doc.objects[i];
+        self.width = a.width;
+        self.color = a.color;
+        self.arrow_style = a.arrow_style;
+        if a.tool == Tool::Watermark {
+            self.select_watermark(i, w, cx);
+        } else {
+            self.color_picker.update(cx, |picker, cx| {
+                picker.set_value(rgba(u32::from_be_bytes(self.color)), w, cx)
+            });
+            self.sync_size(w, cx);
+            if clicks == 2 && self.doc.objects[i].tool == Tool::Text {
+                self.begin_text(p, Some(i), w, cx);
+                return;
+            }
+        }
+        self.last = Some(p);
+        cx.notify();
+    }
+
     fn down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(w, cx);
         let p = self.image_point(e.position);
@@ -1917,7 +2022,8 @@ impl EditorView {
         self.geometry_drag = None;
         self.last = None;
         self.moving_annotation = false;
-        if let Some(handle) = self.geometry_handle_at(e.position)
+        if !e.modifiers.alt
+            && let Some(handle) = self.geometry_handle_at(e.position)
             && let Some(object) = self.selected.and_then(|index| self.doc.objects.get(index))
         {
             self.geometry_drag = Some(GeometryDrag {
@@ -1929,51 +2035,32 @@ impl EditorView {
             });
             return;
         }
+        if (!e.modifiers.alt || self.tool == Tool::Select)
+            && let Some(i) = self.movable_at(p)
+        {
+            self.select_for_drag(i, p, e.click_count, w, cx);
+            return;
+        }
+        // Starting a new object must not copy the previous object's style.
+        if self.selected.take().is_some() && self.tool != Tool::Select {
+            let style = cx.global::<PreferencesStore>().value.style(self.tool);
+            self.width = style.width;
+            self.color = style.color;
+            self.arrow_style = style.arrow;
+            self.color_picker.update(cx, |picker, cx| {
+                picker.set_value(rgba(u32::from_be_bytes(self.color)), w, cx)
+            });
+            self.sync_size(w, cx);
+        }
         match self.tool {
-            Tool::Select => {
-                self.selected = self.doc.hit(p);
-                if let Some(i) = self.selected {
-                    self.width = self.doc.objects[i].width;
-                    self.color = self.doc.objects[i].color;
-                    self.arrow_style = self.doc.objects[i].arrow_style;
-                    self.color_picker.update(cx, |picker, cx| {
-                        picker.set_value(rgba(u32::from_be_bytes(self.color)), w, cx)
-                    });
-                    if self.doc.objects[i].tool == Tool::Watermark {
-                        self.select_watermark(i, w, cx);
-                    } else if e.click_count == 2 && self.doc.objects[i].tool.is_text() {
-                        self.begin_text(p, Some(i), w, cx);
-                        return;
-                    }
-                }
-                self.sync_size(w, cx);
-                if self.selected.is_some() {
-                    self.last = Some(p);
-                }
-            }
+            Tool::Select => self.sync_size(w, cx),
             Tool::Eraser => {
                 self.selected = None;
                 self.doc.remove_at_radius(p, self.width * 2. + 4.);
                 self.refresh(cx);
             }
-            Tool::Text => {
-                let index = self
-                    .doc
-                    .hit(p)
-                    .filter(|i| self.doc.objects[*i].tool == self.tool);
-                self.begin_text(p, index, w, cx);
-            }
-            Tool::Watermark => {
-                if let Some(index) = self
-                    .doc
-                    .hit(p)
-                    .filter(|&i| self.doc.objects[i].tool == Tool::Watermark)
-                {
-                    self.select_watermark(index, w, cx);
-                } else {
-                    self.place_watermark(p, cx);
-                }
-            }
+            Tool::Text => self.begin_text(p, None, w, cx),
+            Tool::Watermark => self.place_watermark(p, cx),
             Tool::Mosaic | Tool::Blur => {
                 self.paint_filter(p, true, cx);
             }
@@ -2050,6 +2137,33 @@ impl EditorView {
             return;
         }
         cx.notify();
+        if let Some((start, anchor)) = self.text_drag {
+            if e.dragging() {
+                let target = self.transform.forward(ImagePoint::new(
+                    anchor.x + p.x - start.x,
+                    anchor.y + p.y - start.y,
+                ));
+                let measured = self.inline_text_size(&self.text.read(cx).value(), self.width);
+                let offset = if self.text_index.is_none() {
+                    (self.width * 6. + 12.) * TEXT_LINE_HEIGHT / 2.
+                } else {
+                    0.
+                };
+                self.text_anchor = Some(self.transform.inverse(ImagePoint::new(
+                    target.x.clamp(
+                        0.,
+                        (self.rendered.width() as f32 - f32::from(measured.width)).max(0.),
+                    ),
+                    (target.y - offset).clamp(
+                        0.,
+                        (self.rendered.height() as f32 - f32::from(measured.height)).max(0.),
+                    ) + offset,
+                )));
+            } else {
+                self.text_drag = None;
+            }
+            return;
+        }
         if self.geometry_drag.is_some() {
             if e.dragging() {
                 self.resize_geometry(p, cx);
@@ -2093,6 +2207,9 @@ impl EditorView {
             && p != last
         {
             if !self.moving_annotation {
+                if (p.x - last.x).hypot(p.y - last.y) * self.scale < 2. {
+                    return;
+                }
                 self.doc.checkpoint();
                 self.moving_annotation = true;
             }
@@ -2101,7 +2218,23 @@ impl EditorView {
             self.refresh(cx);
         }
     }
-    fn pointer_up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
+    fn pointer_up(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_drag.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.tool == Tool::Text
+            && !self.moving_annotation
+            && let Some(start) = self.last
+            && let Some(i) = self.selected.filter(|&i| {
+                self.doc
+                    .objects
+                    .get(i)
+                    .is_some_and(|a| a.tool == Tool::Text)
+            })
+        {
+            self.begin_text(start, Some(i), w, cx);
+        }
         if self.ocr_resize.take().is_some() {
             return;
         }
@@ -2148,7 +2281,11 @@ impl EditorView {
         self.ocr.is_some()
     }
     pub fn keeps_toolbar_on_blur(&self) -> bool {
-        self.has_ocr_result() || self.ocr_scanning || self.choosing_watermark_image
+        // A native candidate panel may briefly own focus during composition.
+        self.text_anchor.is_some()
+            || self.has_ocr_result()
+            || self.ocr_scanning
+            || self.choosing_watermark_image
     }
     fn toolbar_width(&self) -> f32 {
         if self.ocr.is_some() {
@@ -2374,7 +2511,7 @@ impl EditorView {
                     } else {
                         "Ctrl"
                     };
-                    format!("{label} [{shortcut}] · 回车换行，{submit}+Enter 完成")
+                    format!("{label} [{shortcut}] · 拖边框移动，回车换行，{submit}+Enter 完成")
                 } else if tool == Tool::Watermark {
                     format!("{label} [{shortcut}] · 回车居中放置，或点击图片定位")
                 } else {
@@ -3351,6 +3488,11 @@ impl Render for EditorView {
         } else {
             None
         };
+        let movable = self.ocr.is_none()
+            && !self.ocr_scanning
+            && self
+                .pointer
+                .is_some_and(|p| self.movable_at(self.image_point(p + self.origin)).is_some());
         div()
             .id("inline-image-editor")
             .key_context("ImageAnnotation")
@@ -3361,8 +3503,12 @@ impl Render for EditorView {
             }))
             .track_focus(&self.focus)
             .relative()
-            .cursor(if self.over_geometry_handle() {
+            .cursor(if self.text_drag.is_some() || self.moving_annotation {
+                CursorStyle::ClosedHand
+            } else if self.over_geometry_handle() {
                 CursorStyle::PointingHand
+            } else if movable {
+                CursorStyle::OpenHand
             } else {
                 match self.tool {
                     Tool::Select => CursorStyle::Arrow,
@@ -3392,11 +3538,11 @@ impl Render for EditorView {
             .on_mouse_move(cx.listener(|v, e, _, cx| v.moving(e, cx)))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|v, e, _, cx| v.pointer_up(e, cx)),
+                cx.listener(|v, e, w, cx| v.pointer_up(e, w, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|v, e, _, cx| v.pointer_up(e, cx)),
+                cx.listener(|v, e, w, cx| v.pointer_up(e, w, cx)),
             )
             .children(
                 self.pending_annotations
@@ -3417,7 +3563,7 @@ impl Render for EditorView {
                             .child(a.text.clone())
                     }),
             )
-            .children(self.cursor_indicator(accent))
+            .children(self.cursor_indicator(accent, movable))
             .children(self.text_anchor.map(|p| {
                 let value = self.text.read(cx).value();
                 let measured = self.inline_text_size(value.as_str(), self.width);
@@ -3457,7 +3603,9 @@ impl Render for EditorView {
                     )
                     .capture_action(cx.listener(
                         |v, action: &gpui_kit::component::input::Enter, w, cx| {
-                            if action.secondary {
+                            if v.composing(w, cx) {
+                                cx.stop_propagation();
+                            } else if action.secondary {
                                 v.commit_text(cx);
                                 v.focus.focus(w, cx);
                                 cx.stop_propagation();
@@ -3479,6 +3627,52 @@ impl Render for EditorView {
                                 self.text_tool.text_ink(self.color),
                             )))
                             .child(gpui_kit::base::Textarea::new(&self.text)),
+                    )
+                    // Keep the glyphs available for normal text selection. Only
+                    // the narrow strips around the frame start a position drag.
+                    .children(
+                        [
+                            (-px(4.), -px(5.), outline_width + px(8.), px(7.)),
+                            (
+                                -px(4.),
+                                frame_height - px(2.),
+                                outline_width + px(8.),
+                                px(7.),
+                            ),
+                            (-px(5.), px(2.), px(6.), frame_height - px(4.)),
+                            (
+                                outline_width - px(1.),
+                                px(2.),
+                                px(6.),
+                                frame_height - px(4.),
+                            ),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (x, y, width, height))| {
+                            div()
+                                .id(("text-drag", i))
+                                .absolute()
+                                .left(x)
+                                .top(y)
+                                .w(width)
+                                .h(height.max(px(1.)))
+                                .cursor(if self.text_drag.is_some() {
+                                    CursorStyle::ClosedHand
+                                } else {
+                                    CursorStyle::OpenHand
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                                        if let Some(anchor) = v.text_anchor {
+                                            v.text_drag = Some((v.image_point(e.position), anchor));
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                        }),
                     )
             }))
             .when(self.ocr_scanning, |d| {
@@ -3525,6 +3719,10 @@ impl Render for EditorView {
                 cx.stop_propagation();
             }))
             .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+                if v.composing(w, cx) {
+                    // AppKit owns candidate selection, including Escape and Enter.
+                    return;
+                }
                 if crate::save::shortcut(&e.keystroke) {
                     v.save_key(e, w, cx);
                 } else if e.keystroke.key == "escape" && v.ocr_focused(w, cx) {
@@ -5250,7 +5448,15 @@ mod tests {
                         };
                         v.down(&e, w, cx);
                         v.down(&e, w, cx);
+                        assert_eq!(v.selected, Some(0));
+                        assert_eq!(v.next_number, 7, "selecting does not consume a number");
+                        let mut e = e;
+                        // Option/Alt permits deliberate stacking at the same point.
+                        e.modifiers.alt = true;
+                        v.down(&e, w, cx);
                         v.next_number = 3;
+                        e.modifiers.alt = false;
+                        e.position.x += px(100.);
                         v.down(&e, w, cx);
                         assert_eq!(
                             v.doc
@@ -5470,6 +5676,191 @@ mod tests {
                 assert_eq!(v.toolbar_height(), height);
                 assert!(Arc::ptr_eq(&original, &v.doc.original));
             })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn drawing_mode_drags_ink_and_preserves_the_next_tool(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton, VisualTestContext};
+        let (h, view) = editor(cx);
+        window_focus_for_test(h, &view, cx);
+        let mut ui = VisualTestContext::from_window(h, cx);
+        let mut drag = |from, to, modifiers| {
+            ui.update(|w, cx| {
+                let _ = w.draw(cx);
+            });
+            ui.simulate_mouse_down(from, MouseButton::Left, modifiers);
+            ui.simulate_mouse_move(to, Some(MouseButton::Left), modifiers);
+            ui.simulate_mouse_up(to, MouseButton::Left, modifiers);
+        };
+        cx.simulate_keystrokes(h, "2");
+        let start = point(px(490.), px(680.));
+        let end = point(px(630.), px(780.));
+        let mid = point(px(560.), px(730.));
+        let delta = point(px(20.), px(15.));
+        drag(start, end, Modifiers::default());
+        drag(mid, mid + delta, Modifiers::default());
+        cx.update(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.doc.objects.len(), 1);
+            assert_eq!(v.doc.objects[0].points[0], ImagePoint::new(120., 90.));
+            assert_eq!(v.tool, super::Tool::Rectangle);
+        });
+        cx.simulate_keystrokes(h, "3");
+        let edge = point(px(535.), px(695.));
+        drag(edge, edge + delta, Modifiers::default());
+        cx.update(|cx| {
+            view.update(cx, |v, _| {
+                assert_eq!(v.doc.objects.len(), 1);
+                assert_eq!(v.tool, super::Tool::Ellipse);
+                assert_eq!(v.doc.objects[0].points[0], ImagePoint::new(160., 120.));
+                v.doc.undo();
+                assert_eq!(v.doc.objects[0].points[0], ImagePoint::new(120., 90.));
+            });
+        });
+        drag(
+            edge,
+            mid,
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        cx.update(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.doc.objects.len(), 2);
+            assert_eq!(v.doc.objects[1].tool, super::Tool::Ellipse);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn short_ime_commit_after_long_preedit_stays_visible(cx: &mut TestAppContext) {
+        use gpui_kit::{EntityInputHandler, VisualTestContext};
+        let (h, view) = editor(cx);
+        window_focus_for_test(h, &view, cx);
+        let mut ui = VisualTestContext::from_window(h, cx);
+        let field = ui.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.choose_tool(super::Tool::Text, w, cx);
+                v.begin_text(ImagePoint::new(150., 140.), None, w, cx);
+            });
+            let _ = w.draw(cx);
+            w.simulate_next_frame(cx);
+            let _ = w.draw(cx);
+            view.read(cx).text.clone()
+        });
+        for (pinyin, hanzi, expected) in [("chuang", "窗", "窗"), ("kou", "口", "窗口")] {
+            ui.update(|w, cx| {
+                let len = pinyin.len();
+                field.update(cx, |f, cx| {
+                    f.replace_and_mark_text_in_range(None, pinyin, Some(len..len), w, cx)
+                });
+                assert!(view.read(cx).keeps_toolbar_on_blur());
+            });
+            cx.run_until_parked();
+            ui.update(|w, cx| {
+                let _ = w.draw(cx);
+                field.update(cx, |f, cx| {
+                    let marked = f.marked_text_range(w, cx).unwrap();
+                    f.replace_text_in_range(Some(marked), hanzi, w, cx);
+                    f.unmark_text(w, cx);
+                });
+            });
+            cx.run_until_parked();
+            ui.update(|w, cx| {
+                let _ = w.draw(cx);
+                let f = field.read(cx);
+                assert_eq!(f.value().as_str(), expected);
+                let geometry = f.prepaint_caret_geometry().unwrap();
+                assert!(geometry.scroll_offset().x >= px(-0.5));
+                assert!(
+                    geometry.cursor_bounds().right() <= geometry.input_bounds().right() + px(1.)
+                );
+            });
+        }
+        cx.simulate_keystrokes(h, "secondary-enter");
+        cx.update(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.doc.objects[0].text, "窗口");
+            assert!(!v.keeps_toolbar_on_blur());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn inline_preedit_resizes_then_text_and_frame_drag_independently(cx: &mut TestAppContext) {
+        use gpui_kit::{EntityInputHandler, MouseButton, VisualTestContext};
+        let (h, view) = editor(cx);
+        window_focus_for_test(h, &view, cx);
+        cx.simulate_keystrokes(h, "8");
+        let mut ui = VisualTestContext::from_window(h, cx);
+        ui.simulate_click(point(px(520.), px(720.)), Default::default());
+        let field = ui.update(|w, cx| {
+            let _ = w.draw(cx);
+            w.simulate_next_frame(cx);
+            let _ = w.draw(cx);
+            view.read(cx).text.clone()
+        });
+        for preedit in ["n", "ni", "nihao", "nihaoshijie"] {
+            ui.update(|w, cx| {
+                field.update(cx, |f, cx| {
+                    let n = preedit.len();
+                    f.replace_and_mark_text_in_range(None, preedit, Some(n..n), w, cx);
+                    assert_eq!(f.marked_text_range(w, cx), Some(0..n));
+                });
+            });
+            cx.run_until_parked();
+            ui.update(|w, cx| {
+                let _ = w.draw(cx);
+            });
+        }
+        let frame = ui.debug_bounds("annotation-text-frame").unwrap();
+        assert!(frame.size.width > px(35.), "{frame:?}");
+        ui.update(|w, cx| {
+            assert!(view.update(cx, |v, cx| v.composing(w, cx)));
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, "你好世界", w, cx);
+                assert!(f.marked_text_range(w, cx).is_none());
+                f.set_selected_range(0.."你好".len(), cx);
+            });
+        });
+        cx.run_until_parked();
+        ui.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
+        let frame = ui.debug_bounds("annotation-text-frame").unwrap();
+        let grip = point(frame.center().x, frame.top());
+        let delta = point(px(60.), px(25.));
+        ui.simulate_mouse_down(grip, MouseButton::Left, Default::default());
+        ui.simulate_mouse_move(grip + delta, Some(MouseButton::Left), Default::default());
+        ui.simulate_mouse_up(grip + delta, MouseButton::Left, Default::default());
+        ui.update(|w, cx| {
+            let _ = w.draw(cx);
+            assert_eq!(field.read(cx).value().as_str(), "你好世界");
+            assert_eq!(field.read(cx).selected_value().as_str(), "你好");
+            assert!(view.read(cx).doc.objects.is_empty());
+        });
+        let moved = ui.debug_bounds("annotation-text-frame").unwrap();
+        assert_eq!(moved.origin, frame.origin + delta);
+        cx.simulate_keystrokes(h, "secondary-enter");
+        cx.run_until_parked();
+        ui.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
+        let origin = cx.update(|cx| view.read(cx).doc.objects[0].points[0]);
+        let center = moved.center();
+        ui.simulate_mouse_down(center, MouseButton::Left, Default::default());
+        ui.simulate_mouse_move(center + delta, Some(MouseButton::Left), Default::default());
+        ui.simulate_mouse_up(center + delta, MouseButton::Left, Default::default());
+        cx.update(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.tool, super::Tool::Text);
+            assert!(v.text_anchor.is_none());
+            assert_eq!(v.doc.objects.len(), 1);
+            assert_eq!(v.doc.objects[0].text, "你好世界");
+            assert_eq!(
+                v.doc.objects[0].points[0],
+                ImagePoint::new(origin.x + 120., origin.y + 50.)
+            );
         });
     }
 

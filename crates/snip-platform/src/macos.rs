@@ -89,6 +89,25 @@ fn window(handle: RawWindowHandle) -> Result<Retained<NSWindow>> {
         Retained::retain(window).context("NSView 尚未关联窗口")
     }
 }
+/// Reconnect AppKit to the GPUI text client after an inline field mounts.
+/// Never activate a background window or change the user's input source.
+pub fn focus_text_input(handle: RawWindowHandle) -> Result<()> {
+    let w = window(handle)?;
+    if !w.isKeyWindow() {
+        return Ok(());
+    }
+    let RawWindowHandle::AppKit(handle) = handle else {
+        anyhow::bail!("非 AppKit 窗口")
+    };
+    // SAFETY: window() checked the main thread. GPUI owns this native view
+    // for the duration of the window callback and we do not store the pointer.
+    let view = unsafe { &*handle.ns_view.as_ptr().cast::<objc2_app_kit::NSView>() };
+    ensure!(w.makeFirstResponder(Some(view)), "无法聚焦文字输入");
+    let context = view.inputContext().context("未找到文字输入上下文")?;
+    context.activate();
+    context.invalidateCharacterCoordinates();
+    Ok(())
+}
 pub fn native_style(handle: RawWindowHandle, style: WindowStyle) -> Result<()> {
     let w = window(handle)?;
     // GPUI's titlebar: None still creates a titled full-size-content window.

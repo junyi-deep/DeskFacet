@@ -345,6 +345,69 @@ impl Annotation {
         }
         r
     }
+    /// Direct manipulation in drawing modes. Padding is measured in source
+    /// pixels so the caller can keep the grip width constant at any zoom.
+    pub fn hit_ink(&self, p: Point, padding: f32, interior: bool) -> bool {
+        if self.points.is_empty() {
+            return false;
+        }
+        let r = self.bounds();
+        let margin = padding + self.width * 0.5;
+        if p.x < r.x - margin
+            || p.y < r.y - margin
+            || p.x > r.right() + margin
+            || p.y > r.bottom() + margin
+        {
+            return false;
+        }
+        let dx = (p.x - r.x - r.width / 2.).abs();
+        let dy = (p.y - r.y - r.height / 2.).abs();
+        let near = |points: &[Point]| {
+            points.windows(2).any(|pair| {
+                let (a, b) = (pair[0], pair[1]);
+                let (x, y) = (b.x - a.x, b.y - a.y);
+                let t = (((p.x - a.x) * x + (p.y - a.y) * y) / (x * x + y * y).max(f32::EPSILON))
+                    .clamp(0., 1.);
+                (p.x - a.x - t * x).hypot(p.y - a.y - t * y) <= margin
+            })
+        };
+        match self.tool {
+            Tool::Text | Tool::Watermark => true,
+            Tool::Number => dx.hypot(dy) <= self.number_radius() + padding,
+            Tool::Rectangle => {
+                interior || dx >= r.width / 2. - margin || dy >= r.height / 2. - margin
+            }
+            Tool::Ellipse => {
+                let inside = |offset: f32| {
+                    let rx = r.width / 2. + offset;
+                    let ry = r.height / 2. + offset;
+                    rx > 0. && ry > 0. && (dx / rx).hypot(dy / ry) <= 1.
+                };
+                inside(margin) && (interior || !inside(-margin))
+            }
+            Tool::Diamond | Tool::Triangle | Tool::RoundedRectangle => {
+                let path = self.path_points();
+                near(&path)
+                    || interior
+                        && path
+                            .windows(2)
+                            .filter(|pair| {
+                                let (a, b) = (pair[0], pair[1]);
+                                (a.y > p.y) != (b.y > p.y)
+                                    && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x
+                            })
+                            .count()
+                            % 2
+                            == 1
+            }
+            Tool::Arrow => {
+                let (shaft, head, _) = self.arrow_parts();
+                near(&self.points) || near(&shaft) || near(&head)
+            }
+            Tool::Curve => near(&self.path_points()),
+            _ => near(&self.points),
+        }
+    }
     pub fn translate(&mut self, dx: f32, dy: f32) {
         for p in &mut self.points {
             p.x += dx;
@@ -1021,6 +1084,37 @@ mod new_tool_tests {
             watermark: Default::default(),
         }
     }
+    #[test]
+    fn direct_hit_does_not_capture_empty_space_around_strokes() {
+        let mut a = arrow(ArrowStyle::Uniform);
+        a.points = vec![Point::new(10., 10.), Point::new(110., 110.)];
+        let center = Point::new(60., 60.);
+        for tool in [
+            Tool::Line,
+            Tool::Pen,
+            Tool::Highlight,
+            Tool::Polyline,
+            Tool::Curve,
+            Tool::Arrow,
+        ] {
+            a.tool = tool;
+            assert!(a.hit_ink(center, 3., true));
+            assert!(!a.hit_ink(Point::new(20., 100.), 3., true));
+        }
+        for tool in [
+            Tool::Rectangle,
+            Tool::Ellipse,
+            Tool::Diamond,
+            Tool::Triangle,
+            Tool::RoundedRectangle,
+        ] {
+            a.tool = tool;
+            assert!(a.hit_ink(center, 3., true));
+            assert!(!a.hit_ink(center, 3., false));
+            assert!(a.hit_ink(Point::new(60., 10.), 3., false));
+        }
+    }
+
     #[test]
     fn arrow_styles_have_distinct_taper_and_zero_length_is_safe() {
         let uniform = arrow(ArrowStyle::Uniform).arrow_outline();

@@ -28,10 +28,10 @@ pub(crate) fn mode_buttons<V: 'static>(
 ) -> Div {
     use CaptureMode::*;
     let mut group = div().h_flex().gap(px(2.)).flex_shrink_0();
-    for (i, (mode, icon, label)) in [
-        (Screenshot, "frame", "截图标注 (S)"),
-        (Gif, "video", "录制 GIF (G)"),
-        (Long, "gallery-vertical-end", "长截图 (L)"),
+    for (i, (mode, icon, key, label)) in [
+        (Screenshot, "frame", "S", "截图标注 (S)"),
+        (Gif, "video", "G", "录制 GIF (G)"),
+        (Long, "gallery-vertical-end", "L", "长截图 (L)"),
     ]
     .into_iter()
     .enumerate()
@@ -40,7 +40,7 @@ pub(crate) fn mode_buttons<V: 'static>(
         let tip = if active {
             format!("当前模式 · {label}")
         } else if locked {
-            "请先停止录制或等待复制完成".into()
+            format!("{label} · 请先停止录制或等待导出完成")
         } else {
             label.to_owned()
         };
@@ -55,7 +55,7 @@ pub(crate) fn mode_buttons<V: 'static>(
                 .selected(active)
                 .disabled(locked && !active)
                 .accessibility_label(label)
-                .icon(design::glyph(icon, 16.))
+                .child(crate::task_toolbar::action_icon(icon, key))
                 .on_click(cx.listener(move |v, _, w, cx| {
                     if !active && !locked {
                         select(v, mode, w, cx);
