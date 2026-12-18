@@ -1249,6 +1249,13 @@ mod tests {
             let _ = w.draw(cx);
         });
         let bounds = tools.debug_bounds("annotation-ocr-panel").unwrap();
+        tools.update(|w, _| {
+            assert!(
+                bounds.bottom() <= w.viewport_size().height,
+                "OCR result {bounds:?} exceeds toolbar {:?}",
+                w.viewport_size()
+            );
+        });
         tools.simulate_click(bounds.center(), Default::default());
         cx.simulate_keystrokes(
             toolbar,

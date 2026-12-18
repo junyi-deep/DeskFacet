@@ -874,22 +874,7 @@ impl EditorView {
                 if v.text_anchor.is_some() {
                     v.text.update(cx, |input, cx| input.focus(w, cx));
                     #[cfg(all(target_os = "macos", not(test)))]
-                    {
-                        // A borderless overlay or reused pin may still have the
-                        // toolbar's text context. Wait for GPUI's input handler.
-                        let field = v.text.downgrade();
-                        w.on_next_frame(move |w, cx| {
-                            if field
-                                .upgrade()
-                                .is_some_and(|f| f.read(cx).focus_handle(cx).is_focused(w))
-                                && let Ok(handle) = app::raw(w)
-                                && let Err(e) = snip_platform::focus_text_input(handle)
-                            {
-                                tracing::debug!("文字输入上下文不可用: {e}");
-                            }
-                        });
-                        w.refresh();
-                    }
+                    reconnect_text_input(v.text.read(cx).focus_handle(cx), w);
                 }
             });
         });
@@ -1847,10 +1832,22 @@ impl EditorView {
         })
         .detach();
     }
-    fn ocr_clipboard_action(&mut self, paste: bool, w: &mut Window, cx: &mut Context<Self>) {
-        // Keep the caret and the editor's undo history, including in the pin's
-        // separate toolbar window. Dispatch on the field, not the canvas.
+    fn focus_ocr_input(&self, w: &mut Window, cx: &mut Context<Self>) {
+        // The floating toolbar opens without stealing keyboard focus. Only
+        // activate it when the user explicitly interacts with the text.
+        let focus = self.ocr_field.read(cx).focus_handle(cx);
+        if focus.is_focused(w) && w.is_window_active() {
+            return;
+        }
+        if !w.is_window_active() {
+            w.activate_window();
+        }
         self.ocr_field.update(cx, |field, cx| field.focus(w, cx));
+        #[cfg(all(target_os = "macos", not(test)))]
+        reconnect_text_input(focus, w);
+    }
+    fn ocr_clipboard_action(&mut self, paste: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.focus_ocr_input(w, cx);
         if paste {
             w.dispatch_action(Box::new(gpui_kit::component::input::Paste), cx);
         } else if self.ocr_field.read(cx).is_copyable() {
@@ -3270,6 +3267,12 @@ impl EditorView {
                     .flex_1()
                     .min_h_0()
                     .px_1()
+                    .debug_selector(|| "ocr-input-body".into())
+                    .capture_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                        if e.button == MouseButton::Left {
+                            v.focus_ocr_input(w, cx);
+                        }
+                    }))
                     .child(
                         Editor::new(&self.ocr_field)
                             .h((height - px(46.)).max(px(16.)))
@@ -3776,6 +3779,21 @@ impl Render for EditorView {
             .on_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| v.key_down(e, w, cx, true)))
     }
 }
+// A reused borderless window can still have a different text client.
+// Wait for GPUI to install its handler, and never reactivate a stale field.
+#[cfg(all(target_os = "macos", not(test)))]
+fn reconnect_text_input(focus: FocusHandle, w: &mut Window) {
+    w.on_next_frame(move |w, _| {
+        if focus.is_focused(w)
+            && let Ok(handle) = app::raw(w)
+            && let Err(e) = snip_platform::focus_text_input(handle)
+        {
+            tracing::debug!("文字输入上下文不可用: {e}");
+        }
+    });
+    w.refresh();
+}
+
 fn annotation_font_family() -> &'static str {
     if cfg!(target_os = "windows") {
         "Microsoft YaHei"
@@ -4033,33 +4051,38 @@ impl Render for FloatingToolbar {
             .min(self.screen.bottom() - bounds.height - 6.);
         if bounds != self.last {
             self.last = bounds;
-            #[cfg(target_os = "windows")]
-            {
-                // GPUI retains its original Win32 non-client insets when resizing.
-                // Keep the native popup sized to the measured contents instead.
-                let handle = w.window_handle();
-                let toolbar = cx.entity().downgrade();
-                cx.defer(move |cx| {
-                    if toolbar.upgrade().is_some_and(|v| {
-                        let view = v.read(cx);
-                        view.editor.is_some() && view.last == bounds
-                    }) {
-                        crate::window_pool::present(
-                            handle,
-                            Some(annotation_window_bounds(bounds)),
-                            false,
-                            false,
-                            cx,
-                        );
-                    }
-                });
-            }
-            #[cfg(target_os = "macos")]
-            {
-                w.resize(size(px(bounds.width), px(bounds.height)));
-                if let Ok(raw) = app::raw(w) {
-                    let _ = snip_platform::move_window(raw, bounds.x, bounds.y, w.scale_factor());
+            if let Ok(_raw) = app::raw(w) {
+                #[cfg(target_os = "windows")]
+                {
+                    // GPUI retains its original Win32 non-client insets when resizing.
+                    // Keep the native popup sized to the measured contents instead.
+                    let handle = w.window_handle();
+                    let toolbar = cx.entity().downgrade();
+                    cx.defer(move |cx| {
+                        if toolbar.upgrade().is_some_and(|v| {
+                            let view = v.read(cx);
+                            view.editor.is_some() && view.last == bounds
+                        }) {
+                            crate::window_pool::present(
+                                handle,
+                                Some(annotation_window_bounds(bounds)),
+                                false,
+                                false,
+                                cx,
+                            );
+                        }
+                    });
                 }
+                #[cfg(target_os = "macos")]
+                {
+                    w.resize(size(px(bounds.width), px(bounds.height)));
+                    let _ = snip_platform::move_window(_raw, bounds.x, bounds.y, w.scale_factor());
+                }
+            } else {
+                // A GPUI test window has no native handle or resize callback.
+                // Keep hit testing in sync with the expanded result panel.
+                w.resize(size(px(bounds.width), px(bounds.height)));
+                w.bounds_changed(cx);
             }
         }
         let tools = editor.update(cx, |editor, cx| editor.toolbar(Some(panel_bounds), w, cx));
@@ -4862,9 +4885,6 @@ mod tests {
                 v.fixture_ocr_text("first second\nthird", cx);
             });
             let _ = w.draw(cx);
-            let field = editor.read(cx).ocr_field.clone();
-            field.update(cx, |field, cx| field.focus(w, cx));
-            let _ = w.draw(cx);
         });
         cx.run_until_parked();
         visual.update(|w, cx| {
@@ -4873,6 +4893,13 @@ mod tests {
         let tools = visual.debug_bounds("annotation-tools-panel").unwrap();
         let result = visual.debug_bounds("annotation-ocr-panel").unwrap();
         assert_eq!(tools.size.width, result.size.width);
+        let body = visual.debug_bounds("ocr-input-body").unwrap();
+        // The padding belongs to the OCR field too, not to the canvas.
+        visual.simulate_click(
+            point(body.left() + px(1.), body.center().y),
+            Default::default(),
+        );
+        visual.update(|w, cx| assert!(editor.read(cx).ocr_focused(w, cx)));
         cx.simulate_keystrokes(
             window,
             if cfg!(target_os = "macos") {
