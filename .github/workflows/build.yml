@@ -56,7 +56,7 @@ jobs:
           SNIP_CLIPBOARD_FIXTURES: ${{ runner.temp }}/clipboard-fixtures
       - name: Windows image clipboard contention and format round trip
         if: runner.os == 'Windows'
-        run: cargo test --locked -p snip-platform --target ${{ matrix.target }} --test windows_clipboard_image -- --ignored --test-threads=1 --nocapture
+        run: cargo test --locked -p snip-platform --target ${{ matrix.target }} --lib -- --ignored --exact clipboard_image::tests::image_write_recovers_from_windows_clipboard_contention --test-threads=1 --nocapture
       - name: Native clipboard fixture snapshots
         if: always()
         uses: actions/upload-artifact@v4

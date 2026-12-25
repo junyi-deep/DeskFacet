@@ -12,7 +12,10 @@ use windows::{
         },
         Graphics::Gdi::{BI_BITFIELDS, BITMAPV5HEADER, LCS_GM_IMAGES},
         System::{
-            DataExchange::{EmptyClipboard, GetClipboardSequenceNumber, SetClipboardData},
+            DataExchange::{
+                EmptyClipboard, GetClipboardSequenceNumber, GetOpenClipboardWindow,
+                SetClipboardData,
+            },
             Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
             Ole::CF_DIBV5,
         },
@@ -59,7 +62,10 @@ impl Owner {
             };
             let busy = [ERROR_ACCESS_DENIED, ERROR_BUSY, ERROR_LOCK_VIOLATION]
                 .iter()
-                .any(|e| e.0 == code);
+                .any(|e| e.0 == code)
+                // A competing window is positive evidence of contention, even
+                // when the caller did not receive a useful last error.
+                || unsafe { GetOpenClipboardWindow() }.is_ok_and(|hwnd| hwnd != self.0);
             let remaining = Duration::from_millis(650).saturating_sub(start.elapsed());
             if !busy || remaining.is_zero() {
                 tracing::warn!(
@@ -211,3 +217,7 @@ pub(super) fn write(image: &RgbaImage, cancel: &Cancellation) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "clipboard_image/tests.rs"]
+mod tests;

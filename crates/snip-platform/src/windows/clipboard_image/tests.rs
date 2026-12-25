@@ -1,8 +1,7 @@
-#![cfg(target_os = "windows")]
-
+use super::{GetOpenClipboardWindow, Owner};
+use crate::{ClipboardProvider, NativeClipboard};
 use clipboard_win::{Clipboard, formats::CF_DIBV5, raw, register_format};
 use image::{ImageFormat, Rgba, RgbaImage};
-use snip_platform::{ClipboardProvider, NativeClipboard};
 use std::{
     borrow::Cow,
     sync::mpsc,
@@ -77,7 +76,13 @@ fn image_write_recovers_from_windows_clipboard_contention() {
         let (ready, held) = mpsc::channel();
         let (release, gate) = mpsc::channel();
         let holder = scope.spawn(move || {
-            let _guard = Clipboard::new_attempts(200).expect("acquire clipboard on other thread");
+            // Both the legacy writer and Clipboard::new use a null HWND.
+            // Two null handles don't establish contention between distinct
+            // windows. Verify an actual competing HWND before starting either writer.
+            let window = Owner::new().expect("create independent clipboard holder");
+            let _guard = Clipboard::new_attempts_for(window.0.0, 200)
+                .expect("acquire clipboard on other thread");
+            assert_eq!(unsafe { GetOpenClipboardWindow() }.unwrap(), window.0);
             ready.send(()).unwrap();
             gate.recv_timeout(watchdog)
                 .expect("writer must give up under persistent contention");
@@ -94,7 +99,10 @@ fn image_write_recovers_from_windows_clipboard_contention() {
                 height: image.height() as usize,
                 bytes: Cow::Borrowed(image.as_raw()),
             });
-        assert!(matches!(legacy, Err(arboard::Error::ClipboardOccupied)));
+        assert!(
+            matches!(legacy, Err(arboard::Error::ClipboardOccupied)),
+            "legacy write under contention: {legacy:?}"
+        );
         let legacy_time = started.elapsed();
         let started = Instant::now();
         let busy = NativeClipboard
@@ -102,6 +110,10 @@ fn image_write_recovers_from_windows_clipboard_contention() {
             .expect_err("cannot replace a locked clipboard");
         assert!(busy.to_string().contains("正忙"), "{busy}");
         let timeout = started.elapsed();
+        assert!(
+            timeout >= Duration::from_millis(600) && timeout < watchdog,
+            "{timeout:?}"
+        );
         release.send(()).unwrap();
         let started = Instant::now();
         NativeClipboard
