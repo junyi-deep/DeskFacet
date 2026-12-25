@@ -46,6 +46,42 @@ impl Resize {
     }
 }
 
+pub(super) fn place(w: &mut Window, next: Bounds<Pixels>, _cx: &mut App) {
+    if next == w.bounds() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        w.resize(next.size);
+        if let Ok(raw) = crate::app::raw(w) {
+            let _ = snip_platform::move_window(
+                raw,
+                next.origin.x.into(),
+                next.origin.y.into(),
+                w.scale_factor(),
+            );
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if crate::app::raw(w).is_err() {
+            w.resize(next.size);
+            w.bounds_changed(_cx);
+            return;
+        }
+        let handle = w.window_handle();
+        _cx.defer(move |cx| {
+            crate::window_pool::present(
+                handle,
+                Some(WindowBounds::Windowed(next)),
+                false,
+                false,
+                cx,
+            )
+        });
+    }
+}
+
 pub(super) fn handles(mut panel: Div, cx: &Context<Detail>) -> Div {
     for (id, left, top) in [
         ("nw", true, true),
@@ -117,33 +153,7 @@ pub(super) fn handles(mut panel: Div, cx: &Context<Detail>) -> Div {
                         let Some(display) = w.display(cx) else { return };
                         let next =
                             drag.target(e.position + w.bounds().origin, display.visible_bounds());
-                        if next != w.bounds() {
-                            #[cfg(target_os = "macos")]
-                            {
-                                w.resize(next.size);
-                                if let Ok(raw) = crate::app::raw(w) {
-                                    let _ = snip_platform::move_window(
-                                        raw,
-                                        next.origin.x.into(),
-                                        next.origin.y.into(),
-                                        w.scale_factor(),
-                                    );
-                                }
-                            }
-                            #[cfg(target_os = "windows")]
-                            {
-                                let handle = w.window_handle();
-                                cx.defer(move |cx| {
-                                    crate::window_pool::present(
-                                        handle,
-                                        Some(WindowBounds::Windowed(next)),
-                                        false,
-                                        false,
-                                        cx,
-                                    )
-                                });
-                            }
-                        }
+                        place(w, next, cx);
                         cx.stop_propagation();
                     });
                 });

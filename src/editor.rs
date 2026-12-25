@@ -22,7 +22,6 @@ use snip_core::{
     ocr::{Cancellation, OcrResult},
     ocr_config::OcrConfig,
 };
-use snip_platform::ClipboardProvider;
 use std::{path::Path, sync::Arc};
 
 fn load_watermark_image(path: &Path) -> anyhow::Result<Arc<RgbaImage>> {
@@ -195,6 +194,13 @@ fn geometry_handles(annotation: &Annotation) -> Vec<(GeometryHandle, ImagePoint)
     .collect()
 }
 
+// Drafts and inline text can change without invalidating the static texture.
+struct ExportRevision {
+    generation: u64,
+    inline: Option<(ImagePoint, String)>,
+    points: Option<Vec<ImagePoint>>,
+}
+
 /// It never opens an application editor window.
 pub struct EditorView {
     pub doc: Document,
@@ -270,6 +276,7 @@ pub struct EditorView {
     cancel: Cancellation,
     session_cancel: Cancellation,
     saving: bool,
+    copying: bool,
     pub(crate) long_result: bool,
 }
 impl Drop for EditorView {
@@ -491,6 +498,7 @@ impl EditorView {
             cancel: Cancellation::default(),
             session_cancel: Cancellation::default(),
             saving: false,
+            copying: false,
             long_result: false,
         }
     }
@@ -631,7 +639,13 @@ impl EditorView {
                 }
                 self.refresh(cx);
             }
-            "c" if modifier && self.ocr.is_none() && !self.ocr_scanning => self.export(0, cx),
+            "c" if modifier && self.ocr.is_none() && !self.ocr_scanning => {
+                if !e.is_held {
+                    self.export(0, cx);
+                }
+                w.prevent_default();
+                cx.stop_propagation();
+            }
 
             "backspace" | "delete" => {
                 if let Some(i) = self.selected.take().filter(|i| *i < self.doc.objects.len()) {
@@ -1427,6 +1441,10 @@ impl EditorView {
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
+        self.render_latest(cx);
+    }
+    // Draining a coalesced repaint does not create a new edit revision.
+    fn render_latest(&mut self, cx: &mut Context<Self>) {
         if self.rendering {
             self.dirty = true;
             return;
@@ -1464,7 +1482,7 @@ impl EditorView {
                 }
                 if v.dirty {
                     v.dirty = false;
-                    v.refresh(cx);
+                    v.render_latest(cx);
                 }
                 cx.notify();
             });
@@ -1479,11 +1497,30 @@ impl EditorView {
             action
         }
     }
-    // Do not commit an inline edit, end a polyline or change undo history just
-    // to open a save dialog. Render the pending edits into a private snapshot.
-    fn save_snapshot(&self, cx: &App) -> Document {
+    fn owns_capture(&self, cx: &Context<Self>) -> bool {
+        cx.try_global::<ActiveCaptureEditor>()
+            .and_then(|a| a.0.upgrade())
+            .as_ref()
+            == Some(&cx.entity())
+            && cx
+                .global::<Runtime>()
+                .overlays
+                .contains(&self.texture_window)
+    }
+    fn unchanged(&self, revision: &ExportRevision, cx: &App) -> bool {
+        revision.generation == self.generation
+            && revision.inline == self.pending_text(cx)
+            && revision.points.as_ref() == self.draft.as_ref().map(|a| &a.points)
+    }
+    // Export a private snapshot without committing edits or changing undo history.
+    fn export_snapshot(&self, cx: &App) -> (Document, ExportRevision) {
+        let revision = ExportRevision {
+            generation: self.generation,
+            inline: self.pending_text(cx),
+            points: self.draft.as_ref().map(|a| a.points.clone()),
+        };
         let mut doc = self.doc.render_snapshot();
-        if let Some((p, text)) = self.pending_text(cx) {
+        if let Some((p, text)) = revision.inline.clone() {
             let index = self
                 .text_index
                 .filter(|i| *i < doc.objects.len())
@@ -1504,7 +1541,7 @@ impl EditorView {
                 doc.objects.push(draft);
             }
         }
-        doc
+        (doc, revision)
     }
     fn save_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if !e.is_held {
@@ -1518,11 +1555,8 @@ impl EditorView {
             return;
         }
         self.saving = true;
-        let doc = self.save_snapshot(cx);
+        let (doc, revision) = self.export_snapshot(cx);
         let transform = self.transform;
-        let revision = self.generation;
-        let inline = self.pending_text(cx);
-        let points = self.draft.as_ref().map(|a| a.points.clone());
         let job = crate::save::start((), crate::save::Kind::Image, cx, move |_, path, _| {
             let (_, image) = render_document(doc, transform)?;
             crate::save::write_image(&image, path)
@@ -1537,25 +1571,13 @@ impl EditorView {
                 if !outcome.completed(&mut v.message) || save_as || v.session_cancel.cancelled() {
                     return;
                 }
-                if revision != v.generation
-                    || inline != v.pending_text(cx)
-                    || points.as_ref() != v.draft.as_ref().map(|a| &a.points)
-                {
+                if !v.unchanged(&revision, cx) {
                     v.message = "已保存之前的版本，后续修改尚未保存".into();
                     return;
                 }
                 let owner = cx.entity();
                 match v.host {
-                    EditorHost::Capture
-                        if cx
-                            .try_global::<ActiveCaptureEditor>()
-                            .and_then(|a| a.0.upgrade())
-                            .as_ref()
-                            == Some(&owner)
-                            && cx.global::<Runtime>().overlays.contains(&v.texture_window) =>
-                    {
-                        app::close_overlays(cx)
-                    }
+                    EditorHost::Capture if v.owns_capture(cx) => app::close_overlays(cx),
                     EditorHost::Pin(id) if v.long_result => {
                         cx.defer(move |cx| {
                             if cx
@@ -1577,7 +1599,58 @@ impl EditorView {
         .detach();
     }
 
+    fn copy_to(
+        &mut self,
+        cx: &mut Context<Self>,
+        write: impl FnOnce(&RgbaImage, &Cancellation) -> anyhow::Result<()> + Send + 'static,
+    ) {
+        if self.copying || self.session_cancel.cancelled() {
+            return;
+        }
+        self.copying = true;
+        let (doc, revision) = self.export_snapshot(cx);
+        let transform = self.transform;
+        let cancel = self.session_cancel.clone();
+        self.message = "正在复制…".into();
+        cx.notify();
+        let worker = cx.background_executor().spawn(async move {
+            let (_, image) = render_document(doc, transform)?;
+            anyhow::ensure!(!cancel.cancelled(), "已取消复制");
+            write(&image, &cancel)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = worker.await;
+            let _ = this.update(cx, |v, cx| {
+                v.copying = false;
+                if v.session_cancel.cancelled() {
+                    return;
+                }
+                v.toast_last.clear();
+                match result {
+                    Err(error) => {
+                        tracing::warn!(%error, "image copy failed");
+                        v.message = format!("复制失败：{error}");
+                    }
+                    Ok(()) if !v.unchanged(&revision, cx) => {
+                        v.message = "已复制之前的画面，后续修改已保留".into();
+                    }
+                    Ok(()) if matches!(v.host, EditorHost::Capture) && v.owns_capture(cx) => {
+                        app::close_overlays(cx);
+                    }
+                    Ok(()) => v.message = "已复制图片，可按 F3 贴图".into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     pub fn export(&mut self, action: u8, cx: &mut Context<Self>) {
+        if action == 0 {
+            self.copy_to(cx, |image, cancel| {
+                snip_platform::NativeClipboard.write_image_cancellable(image, cancel)
+            });
+            return;
+        }
         let action = self.export_action(action);
         self.commit_text(cx);
         self.finish_path(cx);
@@ -1611,18 +1684,6 @@ impl EditorView {
                 }
             };
             match action {
-                0 => {
-                    let result =
-                        smol::unblock(move || snip_platform::NativeClipboard.write_image(&image))
-                            .await;
-                    if cancel.cancelled() {
-                        return;
-                    }
-                    let _ = this.update(cx, |v, cx| {
-                        v.copied(result.map_err(|e| format!("复制失败: {e}")), cx);
-                    });
-                }
-
                 2 => {
                     let prepared = cx
                         .background_executor()
@@ -1649,17 +1710,6 @@ impl EditorView {
         })
         .detach();
         cx.notify();
-    }
-    fn copied(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
-        if result.is_ok() && matches!(self.host, EditorHost::Capture) {
-            app::close_overlays(cx);
-        } else {
-            self.toast_last.clear();
-            self.message = result
-                .err()
-                .unwrap_or_else(|| "已复制图片，可按 F3 贴图".into());
-            cx.notify();
-        }
     }
     fn pin_placement(&self) -> Option<Bounds<Pixels>> {
         matches!(self.host, EditorHost::Capture)
@@ -2655,7 +2705,7 @@ impl EditorView {
                 ),
                 Button::new(("action", i))
                     .debug_selector(move || format!("annotation-{name}"))
-                    .disabled(name == "save" && self.saving)
+                    .disabled((name == "save" && self.saving) || (name == "copy" && self.copying))
                     .small()
                     .flex_shrink_0()
                     .ghost()
@@ -5799,23 +5849,67 @@ mod tests {
             capture_task: None,
         });
         cx.update(crate::window_pool::init);
+        cx.set_global(super::ActiveCaptureEditor(editor.downgrade()));
         cx.update(|cx| {
             editor.update(cx, |v, cx| {
-                v.copied(Ok(()), cx);
-                assert!(
-                    !cx.global::<crate::app::Runtime>().overlays.is_empty(),
-                    "copying from a pin must keep it open"
-                );
+                v.copy_to(cx, |image, _| {
+                    assert_eq!(image.dimensions(), (1240, 430));
+                    Ok(())
+                });
+                assert!(v.copying);
+                v.copy_to(cx, |_, _| panic!("duplicate write"));
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            editor.update(cx, |v, cx| {
+                assert!(!v.copying);
+                assert!(v.message.starts_with("已复制图片"));
+                assert_eq!(cx.global::<crate::app::Runtime>().overlays, [window]);
                 v.host = EditorHost::Capture;
-                v.copied(Err("clipboard busy".into()), cx);
-                assert_eq!(v.message, "clipboard busy");
-                assert!(
-                    !cx.global::<crate::app::Runtime>().overlays.is_empty(),
-                    "failed writes must keep the selection"
-                );
-                v.copied(Ok(()), cx);
-                assert!(cx.global::<crate::app::Runtime>().overlays.is_empty());
-            });
+                v.copy_to(cx, |_, _| anyhow::bail!("clipboard busy"));
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            editor.update(cx, |v, cx| {
+                assert!(!v.copying);
+                assert!(v.message.contains("clipboard busy"));
+                assert_eq!(cx.global::<crate::app::Runtime>().overlays, [window]);
+                v.copy_to(cx, |_, _| Ok(()));
+                v.refresh(cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            editor.update(cx, |v, cx| {
+                assert!(v.message.contains("后续修改已保留"));
+                assert_eq!(cx.global::<crate::app::Runtime>().overlays, [window]);
+                v.refresh(cx);
+                v.refresh(cx);
+                v.copy_to(cx, |_, _| Ok(()));
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| assert!(cx.global::<crate::app::Runtime>().overlays.is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn cancelled_copy_does_not_write_or_post_a_success_message(cx: &mut TestAppContext) {
+        let (_, editor) = editor(cx);
+        cx.update(|cx| {
+            editor.update(cx, |v, cx| {
+                v.copy_to(cx, |_, _| panic!("cancelled before rendering finished"));
+                v.session_cancel.cancel();
+                v.copy_to(cx, |_, _| {
+                    panic!("cancelled session cannot queue another copy")
+                });
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(!editor.read(cx).copying);
+            assert!(!editor.read(cx).message.starts_with("已复制"));
         });
     }
 

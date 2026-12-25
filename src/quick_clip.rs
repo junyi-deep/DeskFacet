@@ -411,7 +411,7 @@ struct Picker {
     initial_size: gpui_kit::Size<Pixels>,
     preview_id: Option<u64>,
     popup: Option<AnyWindowHandle>,
-    inline: Option<AnyView>,
+    detail: Option<Entity<Detail>>,
     resized: Option<[u32; 2]>,
 }
 impl Picker {
@@ -478,7 +478,7 @@ impl Picker {
             initial_size: w.viewport_size(),
             preview_id: None,
             popup: None,
-            inline: None,
+            detail: None,
             resized: None,
         };
         view.refresh(true, cx);
@@ -710,6 +710,10 @@ fn detail_bounds(
 }
 
 struct Detail {
+    id: u64,
+    // Only the current entry owns a texture task. Switching rows drops the
+    // previous task so a late image cannot replace the new selection.
+    _loading: Option<Task<()>>,
     text: Option<SharedString>,
     image: Option<Arc<RenderImage>>,
     label: String,
@@ -725,64 +729,81 @@ impl Detail {
         w: &Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        let density = w.scale_factor();
         cx.new(|cx| {
-            match &entry.content {
-                Content::Text(text) => {
-                    // Bound layout cost for clipboard payloads up to 1 MiB.
-                    let end = text.char_indices().nth(8192).map_or(text.len(), |(i, _)| i);
-                    let label = if end < text.len() {
-                        "文本 · 仅预览前 8192 个字符".into()
-                    } else {
-                        format!("文本 · {} 个字符", text.chars().count())
-                    };
-                    Self {
-                        text: Some(text[..end].to_owned().into()),
-                        image: None,
-                        label,
-                        bounds: available,
-                        resizable: false,
-                        drag: None,
-                    }
-                }
-                Content::Image(image) => {
-                    // Keep a bounded texture for the whole drag. Resizing only changes layout.
-                    let longest = image.width().max(image.height()) as f32;
-                    let scale = (1280. * density).min(2560.) / longest;
-                    let label = entry.preview.clone();
-                    cx.on_release(|v: &mut Self, cx| {
-                        if let Some(texture) = v.image.take() {
-                            cx.drop_image(texture, None);
-                        }
-                    })
-                    .detach();
-                    cx.spawn(async move |this, cx| {
-                        let texture = cx
-                            .background_executor()
-                            .spawn(async move {
-                                let Content::Image(image) = &entry.content else {
-                                    unreachable!()
-                                };
-                                app::texture_scaled(image, scale)
-                            })
-                            .await;
-                        let _ = this.update(cx, |v, cx| {
-                            v.image = Some(texture);
-                            cx.notify();
-                        });
-                    })
-                    .detach();
-                    Self {
-                        text: None,
-                        image: None,
-                        label,
-                        bounds: available,
-                        resizable: external,
-                        drag: None,
-                    }
+            cx.on_release(|v: &mut Self, cx| v.release_image(cx))
+                .detach();
+            Self::content(entry, available, external, w, cx)
+        })
+    }
+
+    fn release_image(&mut self, cx: &mut App) {
+        if let Some(texture) = self.image.take() {
+            cx.defer(move |cx| cx.drop_image(texture, None));
+        }
+    }
+
+    fn content(
+        entry: Arc<Entry>,
+        available: gpui_kit::Size<Pixels>,
+        external: bool,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let id = entry.id;
+        match &entry.content {
+            Content::Text(text) => {
+                // Bound layout cost for clipboard payloads up to 1 MiB.
+                let end = text.char_indices().nth(8192).map_or(text.len(), |(i, _)| i);
+                let label = if end < text.len() {
+                    "文本 · 仅预览前 8192 个字符".into()
+                } else {
+                    format!("文本 · {} 个字符", text.chars().count())
+                };
+                Self {
+                    id,
+                    _loading: None,
+                    text: Some(text[..end].to_owned().into()),
+                    image: None,
+                    label,
+                    bounds: available,
+                    resizable: false,
+                    drag: None,
                 }
             }
-        })
+            Content::Image(image) => {
+                // Keep a bounded texture for the whole drag. Resizing only changes layout.
+                let longest = image.width().max(image.height()) as f32;
+                let scale = (1280. * w.scale_factor()).min(2560.) / longest;
+                let label = entry.preview.clone();
+                let loading = cx.spawn(async move |this, cx| {
+                    let texture = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let Content::Image(image) = &entry.content else {
+                                unreachable!()
+                            };
+                            app::texture_scaled(image, scale)
+                        })
+                        .await;
+                    let _ = this.update(cx, |v, cx| {
+                        if v.id == id {
+                            v.image = Some(texture);
+                            cx.notify();
+                        }
+                    });
+                });
+                Self {
+                    id,
+                    _loading: Some(loading),
+                    text: None,
+                    image: None,
+                    label,
+                    bounds: available,
+                    resizable: external,
+                    drag: None,
+                }
+            }
+        }
     }
 }
 impl Render for Detail {
@@ -804,7 +825,7 @@ impl Render for Detail {
             .child(ui::detail(cx).px_1().truncate().child(self.label.clone()))
             .child(if let Some(text) = &self.text {
                 div()
-                    .id("clip-text")
+                    .id(("clip-text", self.id))
                     .debug_selector(|| "preview-text".to_string())
                     .w(self.bounds.width)
                     .max_h(self.bounds.height)
@@ -845,7 +866,7 @@ impl Render for Drag {
 impl Picker {
     fn dismiss(&mut self, cx: &mut App) {
         self.preview_id = None;
-        self.inline = None;
+        self.detail = None;
         if let Some(window) = self.popup.take() {
             let _ = window.update(cx, |_, w, cx| {
                 window_pool::park(Role::ClipboardDetail, w, cx)
@@ -854,12 +875,11 @@ impl Picker {
     }
 
     fn toggle_preview(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
-        let closing = self.preview_id == Some(id);
-        self.dismiss(cx);
         self.search.update(cx, |s, cx| s.focus(w, cx));
-        if !closing && let Some(index) = self.rows.iter().position(|e| e.id == id) {
+        if self.preview_id == Some(id) {
+            self.dismiss(cx);
+        } else if let Some(index) = self.rows.iter().position(|e| e.id == id) {
             self.selected = Some(id);
-            self.preview_id = Some(id);
             self.preview(index, w, cx);
         }
         cx.notify();
@@ -905,6 +925,24 @@ impl Picker {
             Some((bounds, display.id()))
         });
         if let Some((bounds, display)) = area {
+            let available = size(bounds.size.width - px(22.), bounds.size.height - px(50.));
+            // Reuse the non-activating window and its root. Reopening it per
+            // keystroke can steal focus or flash a blank panel during key repeat.
+            if let (Some(handle), Some(detail)) = (self.popup, &self.detail)
+                && handle
+                    .update(cx, |_, popup, cx| {
+                        detail.update(cx, |v, cx| {
+                            v.release_image(cx);
+                            *v = Detail::content(entry.clone(), available, true, popup, cx);
+                            cx.notify();
+                        });
+                        resize::place(popup, bounds, cx);
+                    })
+                    .is_ok()
+            {
+                self.preview_id = Some(entry.id);
+                return;
+            }
             let item = entry.clone();
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -926,15 +964,11 @@ impl Picker {
                         ..Default::default()
                     },
                 );
-                Detail::open(
-                    item,
-                    size(bounds.size.width - px(22.), bounds.size.height - px(50.)),
-                    true,
-                    w,
-                    cx,
-                )
+                Detail::open(item, available, true, w, cx)
             }) {
-                Ok((window, _)) => {
+                Ok((window, detail)) => {
+                    self.preview_id = Some(entry.id);
+                    self.detail = Some(detail);
                     self.popup = Some(window);
                     return;
                 }
@@ -942,16 +976,15 @@ impl Picker {
             }
         }
         // No free edge on a small work area: reserve space instead of covering rows.
-        self.inline = Some(
-            Detail::open(
-                entry,
-                size(w.viewport_size().width - px(22.), px(60.)),
-                false,
-                w,
-                cx,
-            )
-            .into(),
-        );
+        self.dismiss(cx);
+        self.preview_id = Some(entry.id);
+        self.detail = Some(Detail::open(
+            entry,
+            size(w.viewport_size().width - px(22.), px(60.)),
+            false,
+            w,
+            cx,
+        ));
     }
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
@@ -983,7 +1016,6 @@ impl Picker {
                 self.refresh(true, cx);
             }
             "up" | "down" if len > 0 => {
-                self.dismiss(cx);
                 let index = self
                     .rows
                     .iter()
@@ -996,6 +1028,9 @@ impl Picker {
                 };
                 self.selected = Some(self.rows[index].id);
                 self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+                if self.preview_id.is_some() && self.preview_id != self.selected {
+                    self.preview(index, w, cx);
+                }
                 cx.notify();
             }
             "enter" if !event.is_held => {
@@ -1452,9 +1487,10 @@ impl Render for Picker {
                         )
                     }),
             )
-            .when_some(self.inline.clone(), |d, view| {
-                d.child(div().h(px(110.)).flex_shrink_0().child(view))
-            })
+            .when_some(
+                self.detail.clone().filter(|_| self.popup.is_none()),
+                |d, view| d.child(div().h(px(110.)).flex_shrink_0().child(view)),
+            )
             .child(self.footer(w, cx))
     }
 }
@@ -1850,6 +1886,132 @@ mod tests {
             assert_eq!(view.read(cx).selected, Some(1));
         });
         assert!(visual.debug_bounds("clip-content-1").is_some());
-        cx.update(|cx| assert!(preview.update(cx, |_, _, _| {}).is_err()));
+        cx.update(|cx| {
+            assert_eq!(view.read(cx).preview_id, Some(1));
+            assert_eq!(view.read(cx).popup, Some(preview));
+        });
+        cx.simulate_keystrokes(win, "down");
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(view.read(cx).preview_id, Some(64));
+            assert_eq!(view.read(cx).popup, Some(preview));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn arrows_follow_manual_preview_and_keep_focus_across_images_and_text(cx: &mut TestAppContext) {
+        use gpui_kit::{Focusable, VisualTestContext};
+        let (win, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            app::init_test_runtime(cx);
+            let mut shelf = Shelf::default();
+            for content in [
+                Content::Text("last".into()),
+                Content::Image(image::RgbaImage::new(480, 240)),
+                Content::Text("first".into()),
+            ] {
+                shelf.record(content, &Default::default(), chrono::Utc::now());
+            }
+            cx.set_global(Session {
+                shelf,
+                ..Default::default()
+            });
+            build(None, None, cx).unwrap()
+        });
+        cx.run_until_parked();
+        let mut list = VisualTestContext::from_window(win, cx);
+        list.update(|w, cx| {
+            w.activate_window();
+            let _ = w.draw(cx);
+        });
+        let eye = list.debug_bounds("clip-preview-3").unwrap().center();
+        list.simulate_click(eye, Default::default());
+        cx.run_until_parked();
+        let preview = cx.update(|cx| view.read(cx).popup.unwrap());
+        for (keys, id, expected) in [
+            ("down", 2, None),
+            ("down", 1, Some("last")),
+            ("up up", 3, Some("first")),
+            ("down down down down", 2, None),
+        ] {
+            cx.simulate_keystrokes(win, keys);
+            cx.run_until_parked();
+            list.update(|w, cx| {
+                let picker = view.read(cx);
+                assert_eq!(picker.selected, Some(id));
+                assert_eq!(picker.preview_id, Some(id));
+                assert_eq!(picker.popup, Some(preview));
+                assert!(picker.search.read(cx).focus_handle(cx).is_focused(w));
+            });
+            let mut popup = VisualTestContext::from_window(preview, cx);
+            popup.update(|w, cx| {
+                w.simulate_next_frame(cx);
+                let _ = w.draw(cx);
+                let detail = gpui_kit::base::Root::read(w, cx)
+                    .view()
+                    .clone()
+                    .downcast::<super::Detail>()
+                    .unwrap();
+                let detail = detail.read(cx);
+                assert_eq!(detail.text.as_deref(), expected);
+                assert_eq!(detail.image.is_some(), expected.is_none());
+            });
+            assert_eq!(
+                popup.debug_bounds("clip-grip-se").is_some(),
+                expected.is_none()
+            );
+        }
+        cx.simulate_keystrokes(win, "escape down");
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(view.read(cx).popup.is_none());
+            assert!(view.read(cx).preview_id.is_none());
+            assert!(preview.update(cx, |_, _, _| ()).is_err());
+        });
+        cx.simulate_keystrokes(win, "secondary-p up");
+        let reopened = cx.update(|cx| view.read(cx).popup.unwrap());
+        drop(view);
+        list.deactivate_window();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(win.update(cx, |_, _, _| ()).is_err());
+            assert!(reopened.update(cx, |_, _, _| ()).is_err());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn inline_preview_follows_selection_when_no_free_edge_exists(cx: &mut TestAppContext) {
+        let (win, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            app::init_test_runtime(cx);
+            let mut shelf = Shelf::default();
+            for text in ["first", "second"] {
+                shelf.record(
+                    Content::Text(text.into()),
+                    &Default::default(),
+                    chrono::Utc::now(),
+                );
+            }
+            cx.set_global(Session {
+                shelf,
+                ..Default::default()
+            });
+            let display = cx.primary_display().unwrap();
+            build(None, Some((display.visible_bounds(), display.id())), cx).unwrap()
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(win, "secondary-p");
+        for (key, text) in [("up", "first"), ("down", "second")] {
+            cx.simulate_keystrokes(win, key);
+            cx.update(|cx| {
+                let picker = view.read(cx);
+                assert!(picker.popup.is_none());
+                let detail = picker.detail.as_ref().unwrap().read(cx);
+                assert_eq!(detail.text.as_deref(), Some(text));
+                assert_eq!(Some(detail.id), picker.selected);
+            });
+        }
+        cx.simulate_input(win, "s");
+        cx.update(|cx| assert!(view.read(cx).detail.is_none()));
     }
 }

@@ -49,8 +49,11 @@ use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
 use raw_window_handle::RawWindowHandle;
 use snip_core::geometry::{DisplayMap, Point, Rect};
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 mod clipboard;
+#[cfg(target_os = "windows")]
+#[path = "windows/clipboard_image.rs"]
+mod clipboard_image;
 mod gif_clipboard;
 pub use gif_clipboard::GifClipboard;
 pub mod quick_clip;
@@ -211,12 +214,30 @@ impl ClipboardProvider for NativeClipboard {
         }
     }
     fn write_image(&self, image: &RgbaImage) -> Result<()> {
-        arboard::Clipboard::new()?.set_image(arboard::ImageData {
-            width: image.width() as usize,
-            height: image.height() as usize,
-            bytes: Cow::Borrowed(image.as_raw()),
-        })?;
-        Ok(())
+        self.write_image_cancellable(image, &Default::default())
+    }
+}
+impl NativeClipboard {
+    /// Run on a worker. Cancelling a capture also stops waiting for the clipboard.
+    pub fn write_image_cancellable(
+        &self,
+        image: &RgbaImage,
+        cancel: &snip_core::ocr::Cancellation,
+    ) -> Result<()> {
+        ensure!(!cancel.cancelled(), "已取消复制");
+        #[cfg(target_os = "windows")]
+        {
+            clipboard_image::write(image, cancel)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            arboard::Clipboard::new()?.set_image(arboard::ImageData {
+                width: image.width() as usize,
+                height: image.height() as usize,
+                bytes: std::borrow::Cow::Borrowed(image.as_raw()),
+            })?;
+            Ok(())
+        }
     }
 }
 pub fn write_text(text: String) -> Result<()> {

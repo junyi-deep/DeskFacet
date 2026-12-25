@@ -18,7 +18,7 @@ use snip_core::{
     recording::{RecordingControl, record_gif},
     stitch::{StitchError, Stitcher},
 };
-use snip_platform::{CapturedDisplay, ClipboardProvider, NativeClipboard};
+use snip_platform::{CapturedDisplay, NativeClipboard};
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering},
@@ -412,7 +412,10 @@ impl TaskToolbar {
                 }
             }
             Some(LongFinish::Copy) => {
-                self.copy_long(cx, |image| NativeClipboard.write_image(image))
+                let cancel = self.cancel.clone();
+                self.copy_long(cx, move |image| {
+                    NativeClipboard.write_image_cancellable(image, &cancel)
+                })
             }
             None => {}
         }
