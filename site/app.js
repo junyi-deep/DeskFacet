@@ -87,7 +87,8 @@ const releaseTimeout = setTimeout(() => controller.abort(), 4000);
 fetch(api, { signal: controller.signal })
   .then((response) => response.ok ? response.json() : null)
   .then((release) => {
-    if (!Array.isArray(release?.assets)) return;
+    if (!Array.isArray(release?.assets) || !/^v\d+\.\d+\.\d+$/.test(release.tag_name)) return;
+    const product = `DeskFacet_${release.tag_name.slice(1)}`;
     const targets = [
       ["macos", "_macos-arm64", ".dmg"],
       ["windows", "_win-amd64", ".zip"],
@@ -95,7 +96,7 @@ fetch(api, { signal: controller.signal })
     for (const [platform, architecture, extension] of targets) {
       const asset = ["", "_unsigned"]
         .map((variant) => release.assets.find((candidate) =>
-          candidate.name?.endsWith(architecture + variant + extension)))
+          candidate.name === product + architecture + variant + extension))
         .find(Boolean);
       const destination = asset?.browser_download_url;
       if (typeof destination === "string" &&

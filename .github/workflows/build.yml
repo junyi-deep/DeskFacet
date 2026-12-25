@@ -95,7 +95,7 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          packages=(dist/*macos-arm64*.dmg dist/*win-amd64*.zip)
+          packages=(dist/DeskFacet_*_macos-arm64*.dmg dist/DeskFacet_*_win-amd64*.zip)
           test "${#packages[@]}" -eq 1
           export DESKFACET_UPDATE_PACKAGE="$GITHUB_WORKSPACE/${packages[0]}"
           cargo test --locked -p snip-update --target ${{ matrix.target }} --lib -- --ignored --exact install::tests::stages_shipped_update_package
@@ -103,8 +103,8 @@ jobs:
         with:
           name: DeskFacet-${{ matrix.artifact }}
           path: |
-            dist/*.zip
-            dist/*.dmg
+            dist/DeskFacet_*.zip
+            dist/DeskFacet_*.dmg
             dist/THIRD_PARTY_NOTICES.txt
           if-no-files-found: error
 
@@ -127,6 +127,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         shell: bash
         run: |
+          python3 scripts/validate-release.py "$RELEASE_TAG" release-assets
           cd release-assets
           shasum -a 256 *.zip *.dmg > SHA256SUMS
           notes="../docs/releases/${RELEASE_TAG#v}.md"

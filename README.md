@@ -2,7 +2,7 @@
 
 轻巧的本地截图与贴图工具，让截图、标注和参考资料留在工作现场。支持 Windows 与 macOS。
 
-[下载安装包](../../releases/latest) · 产品官网见仓库 About 栏。
+[下载安装包](https://github.com/junyi-deep/DeskFacet/releases/latest) · [产品官网](https://junyi-deep.github.io/DeskFacet/)
 
 ## 核心优势
 
@@ -93,11 +93,13 @@ OCR 结果框可编辑和拖拽缩放，默认自动换行、隐藏行号。支�
 
 ![GIF 录制选区与控制栏](assets/screenshots/gif.jpg)
 
-## 设置与 macOS 安装
+## 安装、升级与设置
 
-**macOS** 从 v0.1.1 及更早版本升级时，旧更新器会拒绝新版的应用标识。遇到 `test-requirement` 请退出旧版，从[发布页](../../releases/latest)手动安装一次，保留一份 DeskFacet.app。已下载 v0.1.2 的用户也可使用[本地迁移脚本](docs/BUILD.md#品牌升级兼容性)。原设置和历史记录会随首次启动迁移。系统可能要求重新确认录屏、辅助功能和登录项。
+**升级**　Windows 和 macOS 的 v0.1.2 及以上版本可在应用内检查更新。v0.1.1 及更早版本即使能发现更新，也可能拒绝新仓库的下载地址。请退出旧版，从[发布页](https://github.com/junyi-deep/DeskFacet/releases/latest)手动安装一次。
 
-**Windows** v0.1.0 和 v0.1.1 可识别 `DeskFacet.exe`。旧版 Simple Snip 如果在升级到 v0.1.2 时提示 `Invalid update executable`，请退出后手动解压并启动根目录的 `DeskFacet.exe`。
+**macOS** 下载 Apple Silicon DMG，将 `DeskFacet.app` 拖入「应用程序」，只保留一份。已下载 v0.1.2 的用户也可使用[本地迁移脚本](docs/BUILD.md#品牌升级兼容性)。原设置和历史记录会随首次启动迁移。系统可能要求重新确认录屏、辅助功能和登录项。
+
+**Windows** 下载 `DeskFacet_<版本>_win-amd64_unsigned.zip`，解压后运行根目录唯一的 `DeskFacet.exe`。手动升级时请退出旧版，将新版解压到空目录后启动。
 
 单击系统托盘或 macOS 菜单栏中的 DeskFacet 图标打开偏好设置，右键打开功能菜单。
 

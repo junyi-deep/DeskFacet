@@ -62,10 +62,7 @@ jobs:
       - name: Validate version and publish existing packages
         shell: bash
         run: |
-          python3 scripts/validate-release.py "$RELEASE_TAG"
+          python3 scripts/validate-release.py "$RELEASE_TAG" release-assets
           cd release-assets
-          test -n "$(find . -maxdepth 1 -name '*win-amd64*.zip' -print -quit)"
-          test -n "$(find . -maxdepth 1 -name '*macos-arm64*.zip' -print -quit)"
-          test -n "$(find . -maxdepth 1 -name '*macos-arm64*.dmg' -print -quit)"
           sha256sum *.zip *.dmg > SHA256SUMS
           gh release create "$RELEASE_TAG" --verify-tag --title "DeskFacet ${RELEASE_TAG#v}" --notes-file "../docs/releases/${RELEASE_TAG#v}.md" *.zip *.dmg SHA256SUMS

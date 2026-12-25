@@ -13,15 +13,10 @@ use std::{
     time::Duration,
 };
 
-const CANONICAL_REPOSITORY: &str = "junyi-deep/DeskFacet";
-// The GitHub repository ID stays fixed across a rename. Allow download URLs
-// for the release build's actual repository as well as the new canonical path.
+pub const REPOSITORY: &str = "junyi-deep/DeskFacet";
+// The repository ID stays fixed across a rename. Only accept assets from
+// the official project, regardless of the local build or CI environment.
 const LATEST_RELEASE: &str = "https://api.github.com/repositories/1433328729/releases/latest";
-pub const REPOSITORY: &str = match option_env!("GITHUB_REPOSITORY") {
-    Some(name) => name,
-    // Local builds must also accept the current GitHub asset URLs.
-    None => "junyi-deep/simple-snip",
-};
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
 #[derive(Clone, Deserialize)]
 pub struct Asset {
@@ -148,11 +143,13 @@ pub fn package(release: &Release, target: &str) -> Result<Asset> {
     } else {
         bail!("不支持此更新平台");
     };
-    release
-        .assets
-        .iter()
-        .filter(|a| a.name.contains(target) && a.name.ends_with(extension))
-        .min_by_key(|a| a.name.contains("_unsigned"))
+    let version = semver::Version::parse(release.tag_name.trim_start_matches('v'))?;
+    ["", "_unsigned"]
+        .into_iter()
+        .find_map(|suffix| {
+            let name = format!("DeskFacet_{version}_{target}{suffix}{extension}");
+            release.assets.iter().find(|asset| asset.name == name)
+        })
         .cloned()
         .context("该版本尚未提供当前平台的更新包")
 }
@@ -162,9 +159,8 @@ fn trusted_asset(url: &str) -> bool {
             && u.host_str() == Some("github.com")
             && u.username().is_empty()
             && u.password().is_none()
-            && [REPOSITORY, CANONICAL_REPOSITORY]
-                .iter()
-                .any(|repo| u.path().starts_with(&format!("/{repo}/releases/download/")))
+            && u.path()
+                .starts_with(&format!("/{REPOSITORY}/releases/download/"))
     })
 }
 pub fn download(
@@ -366,11 +362,9 @@ mod tests {
         assert!(trusted_asset(
             "https://github.com/junyi-deep/DeskFacet/releases/download/v0.1.2/app.dmg"
         ));
-        if option_env!("GITHUB_REPOSITORY").is_none() {
-            assert!(trusted_asset(
-                "https://github.com/junyi-deep/simple-snip/releases/download/v0.1.2/SHA256SUMS"
-            ));
-        }
+        assert!(trusted_asset(
+            "https://github.com/junyi-deep/DeskFacet/releases/download/v0.1.2/SHA256SUMS"
+        ));
         assert!(!trusted_asset(
             "https://github.com/other/DeskFacet/releases/download/v0.1.2/app.dmg"
         ));
@@ -379,7 +373,7 @@ mod tests {
         for target in ["win-amd64", "macos-arm64"] {
             r.assets.push(Asset {
                 name: format!(
-                    "app_{target}{}",
+                    "DeskFacet_0.0.2_{target}_unsigned{}",
                     if target == "win-amd64" {
                         ".zip"
                     } else {
@@ -393,5 +387,21 @@ mod tests {
         assert!(package(&r, "win-amd64").unwrap().name.ends_with(".zip"));
         assert!(package(&r, "macos-arm64").unwrap().name.ends_with(".dmg"));
         assert!(package(&r, "linux").is_err());
+    }
+    #[test]
+    fn rejects_other_products_and_mismatched_versions() {
+        let mut r = release();
+        for name in [
+            "Other_0.0.2_win-amd64.zip",
+            "DeskFacet_0.0.1_win-amd64.zip",
+            "DeskFacet_0.0.2_win-amd64_backup.zip",
+        ] {
+            r.assets.push(Asset {
+                name: name.into(),
+                browser_download_url: String::new(),
+                size: 10,
+            });
+        }
+        assert!(package(&r, "win-amd64").is_err());
     }
 }
