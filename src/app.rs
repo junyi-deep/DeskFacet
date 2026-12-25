@@ -1266,42 +1266,25 @@ fn open_editor(
     }
 }
 pub fn save_gif(source: crate::animation::Source, pin: u64, cx: &mut App) {
-    let directory = cx.global::<Runtime>().config.save_directory.clone();
-    let picker = cx.prompt_for_new_path(&directory, Some("DeskFacet.gif"));
+    let job = crate::save::start(
+        source,
+        crate::save::Kind::Gif,
+        cx,
+        |source, path, replace| crate::task_toolbar::save_gif_file(&source.path, path, replace),
+    );
     cx.spawn(async move |cx| {
-        let Ok(Ok(Some(mut path))) = picker.await else {
-            return;
+        let (_, result) = job.await;
+        let message = match result {
+            crate::save::Outcome::Saved(path) => format!("GIF 已保存：{}", path.display()),
+            crate::save::Outcome::Failed(e) => format!("保存失败：{e}"),
+            crate::save::Outcome::Cancelled => return,
         };
-        if path.extension().is_none() {
-            path.set_extension("gif");
-        }
-        if !path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("gif"))
-        {
-            cx.update(|cx| send(cx, Event::PinNotice(pin, "请选择 .gif 文件".into())));
-            return;
-        }
-        let destination = path.clone();
-        let result = cx
-            .background_executor()
-            .spawn(async move {
-                let _keep = source.temporary;
-                crate::task_toolbar::save_gif_file(&source.path, &destination)
-            })
-            .await;
-        cx.update(|cx| {
-            let message = match result {
-                Ok(()) => format!("GIF 已保存：{}", path.display()),
-                Err(e) => format!("保存失败：{e}"),
-            };
-            send(cx, Event::PinNotice(pin, message));
-        });
+        cx.update(|cx| send(cx, Event::PinNotice(pin, message)));
     })
     .detach();
 }
 pub fn save_image(image: Arc<image::RgbaImage>, cx: &App) {
-    let task = crate::save::start(image, crate::save::Kind::Image, cx, |image, path| {
+    let task = crate::save::start(image, crate::save::Kind::Image, cx, |image, path, _| {
         crate::save::write_image(image, path)
     });
     cx.spawn(async move |cx| {

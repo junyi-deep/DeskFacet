@@ -345,9 +345,9 @@ impl Annotation {
         }
         r
     }
-    /// Direct manipulation in drawing modes. Padding is measured in source
-    /// pixels so the caller can keep the grip width constant at any zoom.
-    pub fn hit_ink(&self, p: Point, padding: f32, interior: bool) -> bool {
+    /// Drawing tools can grab a shape's outline while its interior remains
+    /// free for nested marks. Padding is measured in source pixels.
+    pub fn hit_ink(&self, p: Point, padding: f32) -> bool {
         if self.points.is_empty() {
             return false;
         }
@@ -374,32 +374,16 @@ impl Annotation {
         match self.tool {
             Tool::Text | Tool::Watermark => true,
             Tool::Number => dx.hypot(dy) <= self.number_radius() + padding,
-            Tool::Rectangle => {
-                interior || dx >= r.width / 2. - margin || dy >= r.height / 2. - margin
-            }
+            Tool::Rectangle => dx >= r.width / 2. - margin || dy >= r.height / 2. - margin,
             Tool::Ellipse => {
                 let inside = |offset: f32| {
                     let rx = r.width / 2. + offset;
                     let ry = r.height / 2. + offset;
                     rx > 0. && ry > 0. && (dx / rx).hypot(dy / ry) <= 1.
                 };
-                inside(margin) && (interior || !inside(-margin))
+                inside(margin) && !inside(-margin)
             }
-            Tool::Diamond | Tool::Triangle | Tool::RoundedRectangle => {
-                let path = self.path_points();
-                near(&path)
-                    || interior
-                        && path
-                            .windows(2)
-                            .filter(|pair| {
-                                let (a, b) = (pair[0], pair[1]);
-                                (a.y > p.y) != (b.y > p.y)
-                                    && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x
-                            })
-                            .count()
-                            % 2
-                            == 1
-            }
+            Tool::Diamond | Tool::Triangle | Tool::RoundedRectangle => near(&self.path_points()),
             Tool::Arrow => {
                 let (shaft, head, _) = self.arrow_parts();
                 near(&self.points) || near(&shaft) || near(&head)
@@ -1098,8 +1082,8 @@ mod new_tool_tests {
             Tool::Arrow,
         ] {
             a.tool = tool;
-            assert!(a.hit_ink(center, 3., true));
-            assert!(!a.hit_ink(Point::new(20., 100.), 3., true));
+            assert!(a.hit_ink(center, 3.));
+            assert!(!a.hit_ink(Point::new(20., 100.), 3.));
         }
         for tool in [
             Tool::Rectangle,
@@ -1109,9 +1093,8 @@ mod new_tool_tests {
             Tool::RoundedRectangle,
         ] {
             a.tool = tool;
-            assert!(a.hit_ink(center, 3., true));
-            assert!(!a.hit_ink(center, 3., false));
-            assert!(a.hit_ink(Point::new(60., 10.), 3., false));
+            assert!(!a.hit_ink(center, 3.));
+            assert!(a.hit_ink(Point::new(60., 10.), 3.));
         }
     }
 

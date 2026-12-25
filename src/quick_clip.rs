@@ -26,6 +26,16 @@ use snip_platform::{
 };
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
+const PREVIEW_KEY: &str = if cfg!(target_os = "macos") {
+    "⌘P"
+} else {
+    "Ctrl+P"
+};
+
+fn row_height(cx: &App) -> Pixels {
+    ui::spacing(cx, 44., 36.)
+}
+
 #[derive(Default)]
 struct Session {
     shelf: Shelf,
@@ -847,10 +857,10 @@ impl Picker {
         let closing = self.preview_id == Some(id);
         self.dismiss(cx);
         self.search.update(cx, |s, cx| s.focus(w, cx));
-        if !closing && let Some(entry) = self.rows.iter().find(|e| e.id == id).cloned() {
+        if !closing && let Some(index) = self.rows.iter().position(|e| e.id == id) {
             self.selected = Some(id);
             self.preview_id = Some(id);
-            self.preview(entry, w, cx);
+            self.preview(index, w, cx);
         }
         cx.notify();
     }
@@ -864,9 +874,15 @@ impl Picker {
         }
     }
 
-    fn preview(&mut self, entry: Arc<Entry>, w: &Window, cx: &mut Context<Self>) {
+    fn preview(&mut self, index: usize, w: &Window, cx: &mut Context<Self>) {
+        let entry = self.rows[index].clone();
         let area = w.display(cx).and_then(|display| {
-            let row_y = w.bounds().top() + w.mouse_position().y;
+            // Anchor to the row, even when preview was opened from the keyboard
+            // with the pointer outside the picker.
+            let scroll = &self.scroll.0.borrow().base_handle;
+            let list = scroll.bounds();
+            let center = list.top() + scroll.offset().y + row_height(cx) * (index as f32 + 0.5);
+            let row_y = w.bounds().top() + center.clamp(list.top(), list.bottom());
             let work = display.visible_bounds();
             let bounds = detail_bounds(w.bounds(), work, row_y, &entry.content).or_else(|| {
                 // With no free edge keep the image resizable, leaving the list header accessible.
@@ -939,6 +955,17 @@ impl Picker {
     }
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if key.key == "p" && key.modifiers.secondary() && key.modifiers.number_of_modifiers() == 1 {
+            if !event.is_held
+                && !self.busy
+                && let Some(id) = self.selected
+            {
+                self.toggle_preview(id, w, cx);
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if key.modifiers.alt || key.modifiers.platform || key.modifiers.shift {
             return;
         }
@@ -1003,6 +1030,10 @@ impl Picker {
             .any(|e| e.id == id);
         let hover = cx.theme().muted;
         let tint = cx.theme().primary;
+        // Reserve one column across the entire filtered list. Otherwise the
+        // leading edge jumps at 10, 100, ... as the virtual rows scroll.
+        let digits = self.rows.len().ilog10() + 1;
+        let number_width = (digits * 7 + 8).max(22) as f32;
         let thumb = entry.thumbnail.as_ref().map(|thumb| {
             self.thumbnails
                 .entry(id)
@@ -1016,7 +1047,7 @@ impl Picker {
             .min_w_0()
             .h_flex()
             .items_center()
-            .h(ui::spacing(cx, 44., 36.))
+            .h(row_height(cx))
             .on_hover(cx.listener(move |v, over: &bool, _, cx| {
                 let next = if *over {
                     Some(id)
@@ -1074,18 +1105,17 @@ impl Picker {
                     .cursor_pointer()
                     .child(
                         div()
+                            .debug_selector(move || format!("clip-index-{id}"))
                             .flex_shrink_0()
-                            .min_w(px(22.))
-                            .px_1()
+                            .w(px(number_width))
                             .h(px(20.))
                             .rounded(px(5.))
                             .text_center()
                             .text_size(px(11.))
                             .line_height(px(20.))
-                            .text_color(if selected {
-                                tint
-                            } else {
-                                cx.theme().muted_foreground
+                            .text_color(cx.theme().muted_foreground)
+                            .when(selected, |d| {
+                                d.bg(tint).text_color(cx.theme().primary_foreground)
                             })
                             .child((index + 1).to_string()),
                     )
@@ -1123,10 +1153,12 @@ impl Picker {
             "加入常用"
         };
         let open = self.preview_id == Some(id);
-        let preview_tip = if open {
-            "收起预览 (Esc)"
+        let preview_tip: SharedString = if open {
+            "收起预览 (Esc)".into()
+        } else if selected {
+            format!("预览内容 ({PREVIEW_KEY})").into()
         } else {
-            "预览内容"
+            "预览内容".into()
         };
         // Keep preview and favorite targets anchored at the trailing edge.
         let expanded = selected || self.hovered == Some(id) || open;
@@ -1186,7 +1218,7 @@ impl Picker {
         }
         row.child(tipped(
             ("preview-tip", id),
-            preview_tip,
+            preview_tip.clone(),
             Button::new(("preview", id))
                 .small()
                 .ghost()
@@ -1201,6 +1233,91 @@ impl Picker {
                 .debug_selector(move || format!("clip-preview-{id}")),
         ))
     }
+
+    fn empty_state(&self, cx: &App) -> Div {
+        let (icon, title, message) = if cx.global::<Session>().loading {
+            ("clipboard-list", "正在恢复剪贴板历史…", "")
+        } else if cx.global::<Session>().error.is_some() {
+            ("info", "剪贴板存储不可用", "请检查存储空间和访问权限")
+        } else if !self.search.read(cx).value().trim().is_empty() {
+            ("search", "没有匹配的内容", "试试其他关键词，或清空搜索")
+        } else if self.starred {
+            ("pin", "暂无常用内容", "点击历史条目旁的图钉即可添加")
+        } else {
+            (
+                "clipboard-list",
+                "暂无历史记录",
+                "复制的文字或图片会出现在这里",
+            )
+        };
+        div()
+            .v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .child(glyph(icon, 22.).text_color(cx.theme().muted_foreground))
+            .child(
+                div()
+                    .debug_selector(|| "clip-empty".into())
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title),
+            )
+            .when(!message.is_empty(), |d| {
+                d.child(ui::detail(cx).child(message))
+            })
+    }
+
+    fn footer(&self, w: &Window, cx: &App) -> Div {
+        let auto = cx.global::<Runtime>().config.quick_clip.auto_paste && self.target.is_some();
+        let wide = w.viewport_size().width >= px(460.);
+        let hint = match (auto, wide) {
+            (true, true) => "或双击粘贴",
+            (false, true) => "或双击复制",
+            (true, false) => "粘贴",
+            (false, false) => "复制",
+        };
+        ui::detail(cx)
+            .debug_selector(|| "clip-footer".into())
+            .h_flex()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .whitespace_nowrap()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(format!("{} 条", self.rows.len()))
+            .child(div().flex_1())
+            .items_center()
+            .when(self.busy, |d| d.child("处理中…"))
+            .when(!self.busy && self.rows.is_empty(), |d| {
+                d.child(ui::key_hint(
+                    "Tab",
+                    if self.starred {
+                        "切换到历史"
+                    } else {
+                        "切换到常用"
+                    },
+                    cx,
+                ))
+                .child(ui::key_hint("Esc", "关闭", cx))
+            })
+            .when(!self.busy && !self.rows.is_empty(), |d| {
+                d.child(
+                    if self.preview_id.is_some() {
+                        ui::key_hint("Esc", "收起预览", cx)
+                    } else {
+                        ui::key_hint(PREVIEW_KEY, "预览", cx)
+                    }
+                    .debug_selector(|| "clip-preview-hint".into()),
+                )
+                .child(ui::key_hint("F3", "贴图", cx))
+                .when(wide && self.rows.len() > 1, |d| {
+                    d.child(ui::key_hint("Ctrl + 1–9", "快选", cx))
+                })
+                .child(ui::key_hint("Enter", hint, cx).debug_selector(|| "clip-enter-hint".into()))
+            })
+    }
 }
 impl Render for Picker {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1210,25 +1327,6 @@ impl Render for Picker {
             .foreground(cx.theme().foreground)
             .hover(cx.theme().danger.opacity(0.16))
             .active(cx.theme().danger.opacity(0.28));
-        let auto = cx.global::<Runtime>().config.quick_clip.auto_paste && self.target.is_some();
-        let hint = if self.busy {
-            "复制中…"
-        } else if auto {
-            "或双击粘贴"
-        } else {
-            "或双击复制"
-        };
-        let empty = if cx.global::<Session>().loading {
-            "正在恢复剪贴板历史…"
-        } else if cx.global::<Session>().error.is_some() {
-            "剪贴板存储不可用"
-        } else if !self.search.read(cx).value().is_empty() {
-            "没有匹配的内容"
-        } else if self.starred {
-            "点击历史条目旁的图钉，添加常用内容"
-        } else {
-            "复制文字或图片后，内容会出现在这里"
-        };
         div()
             .v_flex()
             .size_full()
@@ -1339,9 +1437,7 @@ impl Render for Picker {
                     .w_full()
                     .min_w_0()
                     .overflow_hidden()
-                    .when(self.rows.is_empty(), |d| {
-                        d.child(ui::detail(cx).mt_8().text_center().child(empty))
-                    })
+                    .when(self.rows.is_empty(), |d| d.child(self.empty_state(cx)))
                     .when(!self.rows.is_empty(), |d| {
                         d.child(
                             uniform_list(
@@ -1359,24 +1455,7 @@ impl Render for Picker {
             .when_some(self.inline.clone(), |d, view| {
                 d.child(div().h(px(110.)).flex_shrink_0().child(view))
             })
-            .child(
-                ui::detail(cx)
-                    .h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_3()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(format!("{} 条", self.rows.len()))
-                    .child(div().flex_1())
-                    .items_center()
-                    .child(ui::key_hint("F3", "贴图", cx))
-                    .when(w.viewport_size().width >= px(396.), |d| {
-                        d.child(ui::key_hint("Ctrl + 1–9", "快选", cx))
-                    })
-                    .when(!self.busy, |d| d.child(ui::key_hint("Enter", hint, cx)))
-                    .when(self.busy, |d| d.child(hint)),
-            )
+            .child(self.footer(w, cx))
     }
 }
 
@@ -1544,6 +1623,73 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| assert!(window.update(cx, |_, _, _| {}).is_err()));
     }
+    #[gpui_kit::test]
+    fn narrow_picker_keeps_indices_and_hints_aligned_across_states(cx: &mut TestAppContext) {
+        use gpui_kit::{VisualTestContext, px, size};
+        let (win, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            app::init_test_runtime(cx);
+            let mut shelf = Shelf::default();
+            let config = Default::default();
+            for i in 1..=105 {
+                shelf.record(
+                    Content::Text(format!("内容 {i}")),
+                    &config,
+                    chrono::Utc::now(),
+                );
+            }
+            cx.set_global(Session {
+                shelf,
+                ..Default::default()
+            });
+            build(None, None, cx).unwrap()
+        });
+        cx.run_until_parked();
+        cx.simulate_window_resize(win, size(px(350.), px(240.)));
+        cx.run_until_parked();
+        let mut list = VisualTestContext::from_window(win, cx);
+        let draw = |list: &mut VisualTestContext| {
+            list.update(|w, cx| {
+                w.simulate_next_frame(cx);
+                let _ = w.draw(cx);
+            });
+        };
+        draw(&mut list);
+        let first = list.debug_bounds("clip-index-105").unwrap();
+        let footer = list.debug_bounds("clip-footer").unwrap();
+        let enter = list.debug_bounds("clip-enter-hint").unwrap();
+        assert!(enter.right() <= footer.right() && enter.bottom() <= footer.bottom());
+        cx.simulate_keystrokes(win, "up");
+        cx.run_until_parked();
+        draw(&mut list);
+        let last = list.debug_bounds("clip-index-1").unwrap();
+        assert_eq!(first.right(), last.right());
+        cx.simulate_keystrokes(win, "secondary-p");
+        cx.run_until_parked();
+        draw(&mut list);
+        cx.update(|cx| assert_eq!(view.read(cx).preview_id, Some(1)));
+        let preview = list.debug_bounds("clip-preview-hint").unwrap();
+        assert!(preview.right() <= list.debug_bounds("clip-enter-hint").unwrap().left());
+        cx.simulate_keystrokes(win, "secondary-p");
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(view.read(cx).preview_id, None));
+        cx.simulate_keystrokes(win, "secondary-p");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(win, "escape");
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(view.read(cx).preview_id, None));
+        cx.simulate_input(win, "zzz");
+        cx.run_until_parked();
+        draw(&mut list);
+        let empty = list.debug_bounds("clip-empty").unwrap();
+        assert!(empty.bottom() < footer.top());
+        assert!(list.debug_bounds("clip-preview-hint").is_none());
+        assert!(list.debug_bounds("clip-enter-hint").is_none());
+        cx.simulate_keystrokes(win, "secondary-p");
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(view.read(cx).preview_id, None));
+    }
+
     #[gpui_kit::test]
     fn image_preview_resizes_and_toggles_without_closing_picker(cx: &mut TestAppContext) {
         use gpui_kit::{MouseButton, VisualTestContext, px, size};

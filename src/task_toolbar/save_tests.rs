@@ -177,6 +177,15 @@ fn exercise(cx: &mut TestAppContext, case: Case) {
         } else {
             "png"
         };
+        if case == Case::Gif && key == button {
+            let existing = temp.path().join("taken.gif");
+            std::fs::write(&existing, b"keep").unwrap();
+            trigger(cx, target, key);
+            cx.simulate_new_path_selection(|dir| Some(dir.join("taken")));
+            drain(cx, &rx);
+            assert!(cx.update(open));
+            assert_eq!(std::fs::read(existing).unwrap(), b"keep");
+        }
         let output = temp.path().join(format!("result-{key}.{ext}"));
         for path in [
             None,

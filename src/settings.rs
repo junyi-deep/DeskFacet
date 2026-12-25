@@ -1,5 +1,6 @@
 mod appearance;
 mod clicks;
+mod recent;
 use crate::app::{self, Command, Runtime};
 use crate::ui::{glyph, key_hint};
 use anyhow::Context as _;
@@ -174,6 +175,7 @@ pub struct Settings {
     screenshot_key: Entity<InputState>,
     paste_key: Entity<InputState>,
     save_path: Entity<InputState>,
+    recent: recent::Recent,
     gif_seconds: Entity<InputState>,
     gif_width: Entity<InputState>,
     clicks: clicks::ClickEditor,
@@ -346,6 +348,12 @@ impl Settings {
                     cx.new(|cx| InputState::new(w, cx).masked(true).default_value(password));
                 cx.new(|cx| {
                     let mut subscriptions = vec![
+                        cx.observe_global_in::<crate::save::Saved>(w, Self::on_file_saved),
+                        cx.observe_window_activation(w, |v: &mut Self, w, cx| {
+                            if w.is_window_active() && v.section == 8 {
+                                v.reload_recent(cx);
+                            }
+                        }),
                         cx.subscribe(
                             &proxy_password,
                             |_: &mut Self, input, event: &InputEvent, cx| {
@@ -465,6 +473,7 @@ impl Settings {
                         screenshot_key,
                         paste_key,
                         save_path,
+                        recent: recent::Recent::default(),
                         gif_seconds,
                         gif_width,
                         trail_width,
@@ -536,8 +545,7 @@ impl Settings {
     pub(crate) fn open_section(section: usize, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
         let (handle, view) = Self::build(cx)?;
         view.update(cx, |v, cx| {
-            v.section = section;
-            cx.notify();
+            v.show_section(section, cx);
         });
         Ok(handle)
     }
@@ -770,6 +778,12 @@ impl Settings {
                     || config.quick_clip.shortcut != previous.quick_clip.shortcut;
                 cx.global_mut::<Runtime>().config = config.clone();
                 self.baseline = draft;
+                if self.section == 8
+                    && self.recent.folder
+                    && config.save_directory != previous.save_directory
+                {
+                    self.reload_recent(cx);
+                }
                 if config.launch_at_login != previous.launch_at_login
                     && !cfg!(test)
                     && !crate::is_docs_demo()
@@ -844,7 +858,13 @@ impl Settings {
     pub(crate) fn show_section(&mut self, section: usize, cx: &mut Context<Self>) {
         if self.section != section {
             self.section = section;
+            if section != 8 {
+                self.recent = recent::Recent::default();
+            }
             cx.notify();
+        }
+        if section == 8 {
+            self.reload_recent(cx);
         }
     }
     pub(crate) fn notify_update(&mut self, tag: &str, w: &mut Window, cx: &mut Context<Self>) {
@@ -2204,7 +2224,7 @@ impl Render for Settings {
                 content = content
                     .child(row(
                         "保存目录",
-                        "截图自动使用带毫秒时间戳的文件名",
+                        "保存时默认打开，另存后记住新目录",
                         div()
                             .w(px(280.))
                             .max_w_full()
@@ -2228,83 +2248,7 @@ impl Render for Settings {
                                 }),
                         ),
                     ))
-                    .child(
-                        div()
-                            .mt_3()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("最近保存"),
-                    );
-                let entries = if crate::is_docs_demo() {
-                    Err(std::io::ErrorKind::NotFound.into())
-                } else {
-                    std::fs::read_dir(&config.save_directory)
-                };
-                if let Ok(entries) = entries {
-                    let mut paths: Vec<_> = entries
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| {
-                            p.extension().is_some_and(|e| {
-                                ["png", "jpg", "jpeg", "gif"]
-                                    .iter()
-                                    .any(|s| e.eq_ignore_ascii_case(s))
-                            })
-                        })
-                        .collect();
-                    paths.sort();
-                    paths.reverse();
-                    if paths.is_empty() {
-                        content = content.child(
-                            crate::ui::detail(cx)
-                                .child("尚无记录。保存截图或录制后，可从这里将其重新贴到桌面。"),
-                        );
-                    }
-                    for (i, path) in paths.into_iter().take(30).enumerate() {
-                        let label = path.file_name().unwrap().to_string_lossy().to_string();
-                        content = content.child(
-                            Button::new(("history", i))
-                                .ghost()
-                                .w_full()
-                                .accessibility_label(label.clone())
-                                .tooltip(label.clone())
-                                .child(div().flex_1().min_w_0().text_ellipsis().child(label))
-                                .on_click(move |_, _, cx| {
-                                    let path = path.clone();
-                                    let tx = cx.global::<Runtime>().tx.clone();
-                                    std::thread::spawn(move || {
-                                        let event = match image::open(&path) {
-                                            Ok(i) => {
-                                                let prepared = app::PreparedImage::new(
-                                                    std::sync::Arc::new(i.into_rgba8()),
-                                                );
-                                                if path
-                                                    .extension()
-                                                    .is_some_and(|e| e.eq_ignore_ascii_case("gif"))
-                                                {
-                                                    app::Event::AnimatedPin(
-                                                        prepared,
-                                                        crate::animation::Source::file(path),
-                                                    )
-                                                } else {
-                                                    app::Event::Pin(prepared, None)
-                                                }
-                                            }
-                                            Err(e) => app::Event::Status(e.to_string()),
-                                        };
-                                        let _ = tx.send_blocking(event);
-                                    });
-                                }),
-                        );
-                    }
-                } else {
-                    let message = match entries.unwrap_err().kind() {
-                        std::io::ErrorKind::NotFound => {
-                            "尚无记录。第一次保存图片时会创建保存目录。"
-                        }
-                        _ => "无法打开保存目录。请检查路径和读取权限。",
-                    };
-                    content = content.child(crate::ui::detail(cx).child(message));
-                }
+                    .child(self.recent_files(cx));
             }
             9 => content = content.child(self.appearance_settings(cx)),
             12 => content = content.child(self.quick_settings(cx)),
@@ -2509,7 +2453,9 @@ mod tests {
     use gpui_kit::{AnyWindowHandle, AssetSource, Entity, TestAppContext};
     use std::time::Duration;
 
-    fn fixture(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Settings>, tempfile::TempDir) {
+    pub(super) fn fixture(
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, Entity<Settings>, tempfile::TempDir) {
         cx.update(gpui_kit::init);
         let (tx, _) = async_channel::bounded(8);
         cx.set_global(Runtime {

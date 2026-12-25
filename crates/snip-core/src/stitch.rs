@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use image::{RgbaImage, imageops};
+use image::{GenericImage, RgbaImage, imageops};
 
 #[derive(Debug)]
 pub enum StitchError {
@@ -62,34 +62,34 @@ impl Stitcher {
         let bottom = (ny + next.height() as i64).max(self.image.height() as i64);
         let width = u32::try_from(right - left)?;
         let height = u32::try_from(bottom - top)?;
-        // Old canvas, new canvas, previous viewport and incoming frame coexist.
-        let bytes = (width as u64)
-            .checked_mul(height as u64)
-            .and_then(|v| v.checked_mul(4))
-            .ok_or_else(|| anyhow::anyhow!("长截图尺寸超出上限"))?;
-        let peak = bytes
+        // Scrolling back through accepted content doesn't allocate a second canvas.
+        let expanded = (width, height) != self.image.dimensions();
+        let extra = if expanded {
+            (width as u64)
+                .checked_mul(height as u64)
+                .and_then(|v| v.checked_mul(4))
+                .ok_or_else(|| anyhow::anyhow!("长截图尺寸超出上限"))?
+        } else {
+            0
+        };
+        let peak = extra
             .saturating_add(self.image.as_raw().len() as u64)
             .saturating_add(self.previous.as_raw().len() as u64)
             .saturating_add(next.as_raw().len() as u64);
         if peak > self.max_bytes as u64 {
             return Err(StitchError::MemoryLimit.into());
         }
-        let expanded = width != self.image.width() || height != self.image.height();
         if expanded {
             let mut out = RgbaImage::new(width, height);
-            imageops::replace(&mut out, &self.image, -left, -top);
-            for (x, y, pixel) in next.enumerate_pixels() {
-                let (gx, gy) = (nx + i64::from(x), ny + i64::from(y));
-                let (ox, oy) = ((gx - left) as u32, (gy - top) as u32);
-                // Keep accepted overlap, including its original header. Only
-                // append newly exposed pixels or fill previously unvisited holes.
-                if gx < 0
-                    || gy < 0
-                    || gx >= i64::from(self.image.width())
-                    || gy >= i64::from(self.image.height())
-                    || out.get_pixel(ox, oy)[3] == 0
-                {
-                    out.put_pixel(ox, oy, *pixel);
+            // ImageBuffer::copy_from copies whole scanlines. New strips and
+            // unvisited holes are both transparent; keep all accepted pixels.
+            out.copy_from(&self.image, (-left) as u32, (-top) as u32)?;
+            let (x, y) = ((nx - left) as usize, (ny - top) as usize);
+            for (dst, src) in out.rows_mut().skip(y).zip(next.rows()) {
+                for (old, new) in dst.skip(x).zip(src) {
+                    if old[3] == 0 {
+                        *old = *new;
+                    }
                 }
             }
             self.image = out;
@@ -98,7 +98,7 @@ impl Stitcher {
         // Revisiting previously captured content changes the registration origin
         // even when it adds no pixels. This prevents duplicate strips on reversal.
         self.origin = (nx - left, ny - top);
-        self.previous = next.clone();
+        self.previous.clone_from(next);
         self.last_motion = Some((dx, dy));
         self.last_overlap = Some(if dx != 0 {
             next.width() - dx.unsigned_abs()
@@ -119,6 +119,11 @@ pub fn find_motion(previous: &RgbaImage, next: &RgbaImage) -> Option<(i32, i32)>
         return Some((0, 0));
     }
     let samples = edge_samples(previous);
+    // Every final score, even a downsampled search seed, needs this many
+    // full-resolution samples. Avoid resizing blank or nearly blank frames.
+    if samples.len() < MIN_SAMPLES as usize {
+        return None;
+    }
     let mut candidates = motion_candidates(&samples, next);
     let factor = previous.width().max(previous.height()).div_ceil(384);
     if factor > 1 {
@@ -234,6 +239,7 @@ fn edge_samples(image: &RgbaImage) -> Vec<(i32, i32, [u8; 3])> {
     }
     samples
 }
+const MIN_SAMPLES: u32 = 16;
 fn score(samples: &[(i32, i32, [u8; 3])], next: &RgbaImage, dx: i32, dy: i32) -> Option<f64> {
     let mut errors = [0u32; 256];
     let mut count = 0;
@@ -251,7 +257,7 @@ fn score(samples: &[(i32, i32, [u8; 3])], next: &RgbaImage, dx: i32, dy: i32) ->
         errors[error as usize] += 1;
         count += 1;
     }
-    if count < (samples.len() as u32 / 12).max(16) {
+    if count < (samples.len() as u32 / 12).max(MIN_SAMPLES) {
         return None;
     }
     // Ignore the worst 15%: sticky headers, scrollbars and a blinking caret
@@ -310,6 +316,53 @@ mod tests {
         assert!(s.append(&b).unwrap());
         assert_eq!(s.image, imageops::crop_imm(&page, 0, 0, 80, 500).to_image());
         assert!(!s.append(&b).unwrap());
+    }
+    #[test]
+    fn reverse_scroll_reuses_previous_frame_and_does_not_charge_another_canvas() {
+        let page = page();
+        let a = imageops::crop_imm(&page, 0, 0, 160, 180).to_image();
+        let b = imageops::crop_imm(&page, 0, 100, 160, 180).to_image();
+        let expected = imageops::crop_imm(&page, 0, 0, 160, 280).to_image();
+        let limit = a.as_raw().len() * 3 + expected.as_raw().len();
+        let mut s = Stitcher::new(a.clone(), limit).unwrap();
+        let allocation = s.previous.as_raw().as_ptr();
+        assert!(s.append(&b).unwrap());
+        assert!(!s.append(&a).unwrap());
+        assert_eq!(s.last_motion, Some((0, -100)));
+        assert_eq!(s.origin, (0, 0));
+        assert_eq!(s.frames, 2);
+        assert_eq!(s.image, expected);
+        assert_eq!(s.previous, a);
+        assert_eq!(s.previous.as_raw().as_ptr(), allocation);
+
+        let mut limited = Stitcher::new(a.clone(), limit - 1).unwrap();
+        let err = limited.append(&b).unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(StitchError::MemoryLimit)));
+        assert_eq!(limited.image, a);
+        assert_eq!(limited.previous, a);
+    }
+    #[test]
+    fn expanded_rows_keep_existing_pixels_and_fill_transparent_holes() {
+        let page = page();
+        let mut a = imageops::crop_imm(&page, 100, 0, 160, 180).to_image();
+        let b = imageops::crop_imm(&page, 0, 0, 160, 180).to_image();
+        let mut expected = imageops::crop_imm(&page, 0, 0, 260, 180).to_image();
+        let marker = image::Rgba([11, 12, 13, 127]);
+        a.put_pixel(20, 5, image::Rgba([11, 12, 13, 0]));
+        a.put_pixel(21, 5, marker);
+        expected.put_pixel(121, 5, marker);
+        let mut stitch = Stitcher::new(a, 1_000_000).unwrap();
+        assert!(stitch.append(&b).unwrap());
+        assert_eq!(stitch.image, expected);
+    }
+    #[test]
+    fn blank_viewport_is_duplicate_or_unmatchable_before_downsampling() {
+        let blank = RgbaImage::new(640, 480);
+        assert_eq!(find_motion(&blank, &blank), Some((0, 0)));
+        let mut changed = blank.clone();
+        changed.put_pixel(120, 120, image::Rgba([255; 4]));
+        assert_eq!(find_motion(&blank, &changed), None);
+        assert_eq!(find_motion(&changed, &blank), None);
     }
     #[test]
     fn horizontal_reverse_and_axis_changes_register_the_last_viewport() {

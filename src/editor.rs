@@ -1523,7 +1523,7 @@ impl EditorView {
         let revision = self.generation;
         let inline = self.pending_text(cx);
         let points = self.draft.as_ref().map(|a| a.points.clone());
-        let job = crate::save::start((), crate::save::Kind::Image, cx, move |_, path| {
+        let job = crate::save::start((), crate::save::Kind::Image, cx, move |_, path, _| {
             let (_, image) = render_document(doc, transform)?;
             crate::save::write_image(&image, path)
         });
@@ -1958,8 +1958,8 @@ impl EditorView {
         cx.notify();
     }
 
-    // Normal drawing hits the ink, not the empty bounding box of a diagonal
-    // line. The current shape can also be grabbed from its interior.
+    // Only Select grabs empty interiors. Drawing tools share this stroke
+    // hit test for cursor feedback and dragging, even on the current shape.
     fn movable_at(&self, p: ImagePoint) -> Option<usize> {
         if self.tool == Tool::Select {
             return self.doc.hit(p);
@@ -1971,15 +1971,7 @@ impl EditorView {
         self.doc
             .objects
             .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(i, a)| {
-                if matches!(a.tool, Tool::Mosaic | Tool::Blur) {
-                    return None;
-                }
-                let interior = self.selected == Some(i) || a.tool == self.tool;
-                a.hit_ink(p, padding, interior).then_some(i)
-            })
+            .rposition(|a| !matches!(a.tool, Tool::Mosaic | Tool::Blur) && a.hit_ink(p, padding))
     }
 
     fn select_for_drag(
@@ -5845,6 +5837,113 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn drawing_inside_selected_shapes_creates_nested_objects(cx: &mut TestAppContext) {
+        use gpui_kit::{MouseButton, VisualTestContext};
+        let (h, view) = editor(cx);
+        window_focus_for_test(h, &view, cx);
+        let mut ui = VisualTestContext::from_window(h, cx);
+        let mut drag = |from, to| {
+            ui.update(|w, cx| {
+                let _ = w.draw(cx);
+            });
+            ui.simulate_mouse_move(from, None, Default::default());
+            ui.simulate_mouse_down(from, MouseButton::Left, Default::default());
+            ui.simulate_mouse_move(to, Some(MouseButton::Left), Default::default());
+            ui.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        };
+        for (key, tool, x, edge_offset) in [
+            ("2", super::Tool::Rectangle, 490., 0.),
+            ("3", super::Tool::Ellipse, 730., 14.),
+        ] {
+            cx.simulate_keystrokes(h, key);
+            let start = point(px(x), px(680.));
+            let end = start + point(px(140.), px(100.));
+            let center = start + point(px(70.), px(50.));
+            let edge = start + point(px(edge_offset), px(20.));
+            drag(start, end);
+            let outer = cx.update(|cx| {
+                let v = view.read(cx);
+                let i = v.doc.objects.len() - 1;
+                assert_eq!(v.selected, Some(i));
+                assert_eq!(v.movable_at(v.image_point(edge)), Some(i));
+                assert_eq!(v.movable_at(v.image_point(center)), None);
+                i
+            });
+            let inner_end = center + point(px(30.), px(20.));
+            drag(center, inner_end);
+            cx.update(|cx| {
+                let v = view.read(cx);
+                assert_eq!(v.tool, tool);
+                assert_eq!(v.doc.objects.len(), outer + 2);
+                assert_eq!(v.selected, Some(outer + 1));
+                assert_eq!(
+                    v.doc.objects[outer].points,
+                    [v.image_point(start), v.image_point(end)]
+                );
+                assert_eq!(v.doc.objects[outer + 1].tool, tool);
+                assert_eq!(
+                    v.doc.objects[outer + 1].points,
+                    [v.image_point(center), v.image_point(inner_end)]
+                );
+            });
+            // Grab the outer stroke while the inner shape is selected.
+            let delta = point(px(10.), px(5.));
+            drag(edge, edge + delta);
+            cx.update(|cx| {
+                let v = view.read(cx);
+                assert_eq!(v.selected, Some(outer));
+                assert_eq!(v.doc.objects[outer].points[0], v.image_point(start + delta));
+                assert_eq!(v.doc.objects[outer + 1].points[0], v.image_point(center));
+            });
+            cx.simulate_keystrokes(h, "1");
+            let inside = center - point(px(30.), px(10.));
+            drag(inside, inside + delta);
+            cx.update(|cx| {
+                let v = view.read(cx);
+                assert_eq!(v.selected, Some(outer));
+                assert_eq!(
+                    v.doc.objects[outer].points[0],
+                    v.image_point(start + delta + delta)
+                );
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn outline_grip_keeps_four_screen_pixels_beyond_stroke_at_each_zoom(cx: &mut TestAppContext) {
+        let (_, view) = editor(cx);
+        cx.update(|cx| {
+            view.update(cx, |v, _| {
+                for tool in [super::Tool::Rectangle, super::Tool::Ellipse] {
+                    v.tool = tool;
+                    v.doc.objects = vec![super::Annotation {
+                        tool,
+                        points: vec![ImagePoint::new(10., 10.), ImagePoint::new(210., 210.)],
+                        width: 8.,
+                        color: v.color,
+                        text: String::new(),
+                        arrow_style: Default::default(),
+                        watermark: Default::default(),
+                    }];
+                    for scale in [0.25, 0.5, 1., 2.] {
+                        v.scale = scale;
+                        for selected in [None, Some(0)] {
+                            v.selected = selected;
+                            for direction in [-1., 1.] {
+                                let from_left = |gap| {
+                                    ImagePoint::new(10. + direction * (4. + gap / scale), 110.)
+                                };
+                                assert_eq!(v.movable_at(from_left(3.)), Some(0));
+                                assert_eq!(v.movable_at(from_left(5.)), None);
+                            }
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    #[gpui_kit::test]
     fn drawing_mode_drags_ink_and_preserves_the_next_tool(cx: &mut TestAppContext) {
         use gpui_kit::{Modifiers, MouseButton, VisualTestContext};
         let (h, view) = editor(cx);
@@ -5864,7 +5963,8 @@ mod tests {
         let mid = point(px(560.), px(730.));
         let delta = point(px(20.), px(15.));
         drag(start, end, Modifiers::default());
-        drag(mid, mid + delta, Modifiers::default());
+        let stroke = point(px(515.), px(680.));
+        drag(stroke, stroke + delta, Modifiers::default());
         cx.update(|cx| {
             let v = view.read(cx);
             assert_eq!(v.doc.objects.len(), 1);

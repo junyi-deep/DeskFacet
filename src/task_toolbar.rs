@@ -405,7 +405,7 @@ impl TaskToolbar {
                     self.message = "尚未拼接到新内容，请继续滚动后再保存".into();
                 } else if let Some(stitch) = self.stitch.take() {
                     let job =
-                        crate::save::start(stitch, crate::save::Kind::Image, cx, |s, path| {
+                        crate::save::start(stitch, crate::save::Kind::Image, cx, |s, path, _| {
                             crate::save::write_image(&s.image, path)
                         });
                     self.await_save(job, |v, stitch| v.stitch = Some(stitch), cx);
@@ -529,9 +529,12 @@ impl TaskToolbar {
             return;
         };
         let temporary = self.temporary.clone();
-        let job = crate::save::start(temporary, crate::save::Kind::Gif, cx, move |_, path| {
-            save_gif_file(&source, path)
-        });
+        let job = crate::save::start(
+            temporary,
+            crate::save::Kind::Gif,
+            cx,
+            move |_, path, replace| save_gif_file(&source, path, replace),
+        );
         self.await_save(job, |_, _| {}, cx);
     }
     fn await_save<T: 'static>(
@@ -1230,6 +1233,7 @@ pub fn closed(cx: &mut App) {
 pub(crate) fn save_gif_file(
     source: &std::path::Path,
     destination: &std::path::Path,
+    allow_replace: bool,
 ) -> anyhow::Result<()> {
     use std::io::Write;
     let parent = destination
@@ -1240,7 +1244,14 @@ pub(crate) fn save_gif_file(
     std::io::copy(&mut input, &mut staged)?;
     staged.flush()?;
     staged.as_file().sync_all()?;
-    staged.persist(destination).map_err(|e| e.error)?;
+    if allow_replace {
+        staged.persist(destination).map_err(|e| e.error)?;
+    } else if let Err(err) = staged.persist_noclobber(destination) {
+        if err.error.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow::bail!("同名 GIF 已存在，请选择其他文件名或明确选择要替换的 .gif 文件");
+        }
+        return Err(err.error.into());
+    }
     Ok(())
 }
 struct GifPreview {
@@ -1472,13 +1483,15 @@ mod tests {
         let destination = temp.path().join("saved.gif");
         std::fs::write(&source, b"temporary recording bytes").unwrap();
         assert!(!destination.exists());
-        super::save_gif_file(&source, &destination).unwrap();
+        super::save_gif_file(&source, &destination, false).unwrap();
         assert_eq!(
             std::fs::read(&source).unwrap(),
             std::fs::read(&destination).unwrap()
         );
         std::fs::write(&destination, b"old saved data").unwrap();
-        super::save_gif_file(&source, &destination).unwrap();
+        assert!(super::save_gif_file(&source, &destination, false).is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"old saved data");
+        super::save_gif_file(&source, &destination, true).unwrap();
         assert_eq!(
             std::fs::read(&destination).unwrap(),
             b"temporary recording bytes"
