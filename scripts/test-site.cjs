@@ -70,9 +70,7 @@ async function check(browser, mode) {
   }
   if (mode === "normal") {
     assert((await page.textContent(".news [data-release]")).includes(tag));
-    const noTip = await page.locator("button, summary, a:has(svg), .brand").evaluateAll(
-      els => els.filter(el => !el.dataset.tip || (!el.textContent.trim() && !el.ariaLabel)).map(el => el.outerHTML));
-    assert.deepEqual(noTip, [], "tooltips and accessible names");
+    await checkTips(page);
     await interactions(page);
   } else if (phone) {
     assert.equal(await page.getAttribute("#hero-download", "href"), "#download");
@@ -80,10 +78,27 @@ async function check(browser, mode) {
     await page.locator(".links a[href='#features']").tap();
     await page.locator("#gif h3 button").tap();
     await page.locator("#gif.current").waitFor();
+    // Wait for the last animated navigation to settle, even on WebKit where
+    // the compositor can keep moving after the final feature is highlighted.
+    await page.evaluate(() => new Promise(resolve => {
+      let lastY = scrollY, stable = 0;
+      const deadline = performance.now() + 4000;
+      function check() {
+        const end = document.querySelector("#features").getBoundingClientRect().bottom;
+        const arrived = !document.documentElement.classList.contains("scroll-story") ||
+          Math.abs(end - document.querySelector(".feature-shell").offsetHeight) < 2;
+        stable = arrived && scrollY === lastY ? stable + 1 : 0;
+        lastY = scrollY;
+        if (stable >= 3 || performance.now() > deadline) resolve();
+        else requestAnimationFrame(check);
+      }
+      check();
+    }));
   } else {
     assert(await page.locator("html.still:not(.scroll-story)").count(), "respect system reduced motion");
     assert(await page.locator(".replay").isDisabled());
   }
+  if (mode !== "offline") await clipboardDemo(page, mode);
   if (mode !== "offline" && !phone) {
     for (const width of [1440, 1024, 768, 390, 320]) {
       await page.setViewportSize({ width, height: 820 });
@@ -98,6 +113,151 @@ async function check(browser, mode) {
   assert.deepEqual(errors, []);
   await page.close();
   console.log("Passed:", mode);
+}
+
+async function checkTips(scope) {
+  const noTip = await scope.locator("button, summary, a:has(svg), .brand").evaluateAll(
+    els => els.filter(el => !el.dataset.tip || (!el.textContent.trim() && !el.ariaLabel)).map(el => el.outerHTML));
+  assert.deepEqual(noTip, [], "tooltips and accessible names");
+}
+
+async function clipboardDemo(page, mode) {
+  const section = page.locator("#clipboard");
+  const search = section.locator("#clip-search");
+  const rows = section.locator("#clip-list .clip-item:visible");
+  const preview = section.locator("#clip-preview");
+  const pin = page.locator("#floating-pin");
+  const phone = mode === "mobile";
+  const activate = target => phone ? target.tap() : target.click();
+  // Test explicit writes without granting either browser access to host data.
+  await page.evaluate(() => {
+    window.writes = [];
+    Object.defineProperty(navigator, "clipboard", { value: {
+      async writeText(value) { window.writes.push(value); },
+      async write([item]) {
+        const png = await item.getType("image/png");
+        const image = await createImageBitmap(png);
+        window.writes.push([png.type, image.width, image.height]);
+        image.close();
+      },
+    } });
+  });
+  const scrollToScene = async fraction => {
+    await section.evaluate((el, f) => scrollTo({
+      top: scrollY + el.getBoundingClientRect().top - innerHeight * f, behavior: "instant",
+    }), fraction);
+    // WebKit may deliver the scroll event after the next animation frame.
+    const frame = await page.waitForFunction(f => {
+      const el = document.querySelector("#clipboard");
+      const progress = parseFloat(getComputedStyle(el).getPropertyValue("--clip-progress"));
+      const top = el.getBoundingClientRect().top;
+      if (Math.abs(top - innerHeight * f) > 2) return;
+      const expected = document.documentElement.classList.contains("still") ? 1 :
+        Math.min(1, (innerHeight - top) / (innerHeight * .9));
+      if (Math.abs(progress - expected) > .0001) return;
+      return { progress, preview: el.querySelector("#clip-preview").dataset.id };
+    }, fraction);
+    return frame.jsonValue();
+  };
+  const start = await scrollToScene(.94);
+  const end = await scrollToScene(.08);
+  if (mode === "unsafe") {
+    assert.equal(start.progress, 1);
+    assert.deepEqual(start, end, "reduced motion keeps the clipboard scene still");
+  } else {
+    assert(end.progress > start.progress && end.preview !== start.preview, "scroll advances the preview");
+    const reversed = await scrollToScene(.94);
+    assert.equal(reversed.preview, start.preview, "clipboard scroll reverses");
+    assert(Math.abs(reversed.progress - start.progress) < .005);
+    await scrollToScene(.08);
+  }
+  await search.fill("没有这个示例-4739");
+  await section.locator("#clip-empty").waitFor();
+  assert.equal(await rows.count(), 0);
+  assert(await section.locator("#clip-pin").isDisabled());
+  await search.fill("图片");
+  await rows.nth(2).waitFor();
+  assert.equal(await rows.count(), 3);
+  const ids = await rows.evaluateAll(els => els.map(el => el.dataset.id));
+  const expectPreview = async index => {
+    await preview.waitFor();
+    assert.equal(await preview.getAttribute("data-id"), ids[index], "matching preview content");
+    assert.equal(await section.locator(".clip-item.is-active").getAttribute("data-id"), ids[index]);
+    assert.equal(await preview.locator(".clip-art img").getAttribute("src"),
+      await rows.nth(index).locator(".clip-thumb img").getAttribute("src"));
+  };
+  const eye = rows.first().locator(".clip-eye");
+  if (!phone) {
+    await eye.hover();
+    await page.locator("#tip").waitFor();
+    assert.equal(await page.textContent("#tip"), await eye.getAttribute("data-tip"));
+    assert(await preview.isHidden(), "hovering only shows the tooltip");
+  }
+  await activate(eye);
+  await expectPreview(0);
+  await checkTips(section);
+  if (phone) {
+    await activate(section.locator("#clip-next"));
+    await expectPreview(1);
+    await activate(section.locator("#clip-prev"));
+    await expectPreview(0);
+    await activate(section.locator("#clip-close-preview"));
+  } else {
+    for (const [key, index] of [["ArrowDown", 1], ["ArrowUp", 0], ["ArrowUp", 2]]) {
+      await page.keyboard.press(key);
+      await expectPreview(index);
+    }
+    await page.keyboard.press("Escape");
+  }
+  await preview.waitFor({ state: "hidden" });
+  await activate(rows.nth(1).locator(".clip-select"));
+  await expectPreview(1);
+  await scrollToScene(.94);
+  await scrollToScene(.08);
+  await expectPreview(1);
+  assert.equal(await search.inputValue(), "图片", "scrolling preserves user input");
+  await activate(section.locator("#clip-pin"));
+  await pin.locator("canvas").waitFor();
+  const name = await preview.locator(".clip-caption strong").textContent();
+  assert((await pin.locator("canvas").getAttribute("aria-label")).includes(name), "pins the selected image");
+  await activate(pin.locator(".close"));
+  await pin.waitFor({ state: "hidden" });
+  assert.deepEqual(await page.evaluate(() => window.writes), [], "preview and pin never write to the clipboard");
+  await activate(section.locator("#clip-copy"));
+  await page.waitForFunction(() => window.writes.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.writes[0]), ["image/png", 1672, 941]);
+  await search.fill("");
+  const available = rows.filter({ has: page.locator(".clip-star[aria-pressed=false]") }).first();
+  const id = await available.getAttribute("data-id");
+  await activate(available.locator(".clip-star"));
+  await activate(section.locator("#clip-favorites"));
+  const favorite = section.locator(`.clip-item[data-id="${id}"]`);
+  await activate(favorite.locator(".clip-star[aria-pressed=true]"));
+  await favorite.waitFor({ state: "hidden" });
+  await activate(section.locator("#clip-history"));
+  await favorite.locator(".clip-star[aria-pressed=false]").waitFor();
+  if (phone) return;
+
+  await search.fill("旅行");
+  await rows.first().waitFor();
+  assert.equal(await rows.count(), 1);
+  await search.press("Enter");
+  await activate(section.locator("#clip-copy"));
+  assert.equal(await page.evaluate(() => window.writes[1]), await preview.locator(".clip-text").textContent());
+  await search.press("F3");
+  await pin.locator("canvas").waitFor();
+  assert((await pin.locator("canvas").getAttribute("aria-label")).includes("旅行"), "F3 pins selected text");
+  await pin.locator(".close").click();
+  await search.fill("2078f5");
+  await search.press("Enter");
+  await activate(section.locator("#clip-copy"));
+  assert.equal(await page.evaluate(() => window.writes[2]), "#2078F5");
+  await search.fill("image");
+  await rows.nth(2).waitFor();
+  const active = section.locator(".clip-item.is-active");
+  const selected = await active.getAttribute("data-id");
+  await page.locator("header .brand").press("ArrowDown");
+  assert.equal(await active.getAttribute("data-id"), selected, "outside arrows leave the list alone");
 }
 
 async function scrollStory(page) {

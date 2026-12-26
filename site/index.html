@@ -17,8 +17,10 @@
   <script defer src="ribbon.js"></script>
   <script defer src="snip.js"></script>
   <link rel="stylesheet" href="ime.css">
+  <link rel="stylesheet" href="clipboard.css">
   <script defer src="story.js"></script>
   <script defer src="ime.js"></script>
+  <script defer src="clipboard.js"></script>
   <script defer src="app.js"></script>
   <title>DeskFacet 屏间 · 免费开源的截图、贴图与 OCR 工具</title>
 </head>
@@ -52,13 +54,18 @@
     <symbol id="df-icon-plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
     <symbol id="df-icon-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
     <symbol id="df-icon-motion" viewBox="0 0 24 24"><path d="M1 8h5M3 12h6m-8 4h5"/><path d="M8 5a8 8 0 1 1 0 14"/><circle cx="14" cy="12" r="2.4"/></symbol>
+    <symbol id="df-icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.3"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="df-icon-eye" viewBox="0 0 24 24"><path d="M2 12s3.7-7 10-7 10 7 10 7-3.7 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="df-icon-paste" viewBox="0 0 24 24"><rect x="3" y="3" width="13" height="13" rx="3"/><rect x="9" y="9" width="12" height="12" rx="2.5" fill="currentColor" fill-opacity=".26"/></symbol>
+    <symbol id="df-icon-note" viewBox="0 0 24 24"><path d="M5 5h14v3m-14 0V5m7 0v14m-4 0h8"/></symbol>
+    <symbol id="df-icon-history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></symbol>
   </svg>
   <a class="skip-link" href="#main">跳到主要内容</a>
   <header>
     <nav class="shell" aria-label="主导航">
       <a class="brand" href="#top" aria-label="DeskFacet 屏间首页" data-tip="回到顶部"><img src="../assets/icons/app.svg" width="38" height="38" alt="">DeskFacet<span>屏间</span></a>
       <div class="links" id="nav-links">
-        <a href="#features">功能亮点</a><a href="#effects">特效体验</a><a href="#ime">输入法指示器</a><a href="#shortcuts">快捷键</a><a href="#faq">常见问题</a>
+        <a href="#features">功能亮点</a><a href="#clipboard">快捷剪贴板</a><a href="#effects">特效体验</a><a href="#ime">输入法指示器</a><a href="#shortcuts">快捷键</a><a href="#faq">常见问题</a>
       </div>
       <div class="nav-actions">
         <a class="github" href="https://github.com/junyi-deep/DeskFacet" aria-label="查看 GitHub 源码" data-tip="前往 GitHub 仓库"><svg class="ico" aria-hidden="true"><use href="#df-icon-github"/></svg><span>GitHub</span></a>
@@ -204,6 +211,65 @@
             <div class="stage-index"><span>01</span><i></i>05</div>
           </div>
         </div>
+      </div>
+    </section>
+    <section id="clipboard" aria-labelledby="clip-title">
+      <div class="shell clip-shell">
+        <div class="clip-heading">
+          <p class="eyebrow">快捷剪贴板</p>
+          <h2 id="clip-title">复制过的，<em>随时找回。</em></h2>
+          <p class="lead">在偏好设置中开启后，按 <kbd>Ctrl</kbd> + <kbd aria-label="反引号">&#96;</kbd> 搜索历史。常用图文一键收藏，需要对照时直接贴到桌面。</p>
+        </div>
+        <div class="clip-stage" role="group" aria-label="快捷剪贴板互动演示" aria-describedby="clip-note">
+          <div class="clip-window">
+            <div class="clip-searchbar">
+              <svg class="ico" aria-hidden="true"><use href="#df-icon-search"/></svg>
+              <input id="clip-search" type="search" autocomplete="off" spellcheck="false" aria-label="搜索示例剪贴板" placeholder="搜索图文，试试「旅行」" aria-controls="clip-list">
+              <button id="clip-clear" aria-label="清空搜索" data-tip="清空搜索" hidden><svg class="ico" aria-hidden="true"><use href="#df-icon-close"/></svg></button>
+            </div>
+            <div class="clip-tabs" role="group" aria-label="切换剪贴板列表">
+              <button id="clip-history" aria-pressed="true" data-tip="查看全部示例记录"><svg class="ico" aria-hidden="true"><use href="#df-icon-history"/></svg>历史</button>
+              <button id="clip-favorites" aria-pressed="false" data-tip="查看加入常用的条目"><svg class="ico" aria-hidden="true"><use href="#df-icon-pin"/></svg>常用<span></span></button>
+            </div>
+            <div class="clip-results">
+              <template id="clip-row">
+                <li class="clip-item">
+                  <button class="clip-select" aria-controls="clip-preview">
+                    <span class="clip-thumb" aria-hidden="true"><svg class="ico"><use href="#df-icon-note"/></svg></span>
+                    <span class="clip-label"><strong></strong><small></small></span>
+                  </button>
+                  <button class="clip-eye" aria-controls="clip-preview"><svg class="ico" aria-hidden="true"><use href="#df-icon-eye"/></svg></button>
+                  <button class="clip-star"><svg class="ico" aria-hidden="true"><use href="#df-icon-pin"/></svg></button>
+                </li>
+              </template>
+              <ul id="clip-list" aria-label="示例记录"></ul>
+              <p id="clip-empty" hidden></p>
+            </div>
+            <div class="clip-footer">
+              <span class="clip-nav-hint"><kbd>↑</kbd> <kbd>↓</kbd> 切换</span>
+              <button id="clip-toggle" aria-controls="clip-preview" data-tip="切换所选内容的预览"><svg class="ico" aria-hidden="true"><use href="#df-icon-eye"/></svg>预览</button>
+              <button id="clip-pin" data-tip="把选中内容贴到网页上 · F3"><svg class="ico" aria-hidden="true"><use href="#df-icon-paste"/></svg>贴图 <kbd>F3</kbd></button>
+            </div>
+          </div>
+          <div class="clip-deck">
+            <div id="clip-preview" role="group" aria-label="选中内容预览">
+              <div class="clip-art"></div>
+              <button id="clip-close-preview" class="clip-round" data-tip="收起预览 · Esc" aria-label="收起预览"><svg class="ico" aria-hidden="true"><use href="#df-icon-close"/></svg></button>
+              <div class="clip-caption">
+                <button id="clip-prev" class="clip-round" data-tip="上一条 · ↑" aria-label="上一条"><svg class="ico" aria-hidden="true"><use href="#df-icon-chevron"/></svg></button>
+                <button id="clip-next" class="clip-round" data-tip="下一条 · ↓" aria-label="下一条"><svg class="ico" aria-hidden="true"><use href="#df-icon-chevron"/></svg></button>
+                <div><strong></strong><small></small></div>
+                <button id="clip-copy" data-tip="复制这条示例到系统剪贴板"><svg class="ico" aria-hidden="true"><use href="#df-icon-copy"/></svg>复制</button>
+              </div>
+            </div>
+            <div id="clip-rest" hidden>
+              <p></p>
+              <button id="clip-open" data-tip="打开选中内容的预览"><svg class="ico" aria-hidden="true"><use href="#df-icon-eye"/></svg>打开预览</button>
+            </div>
+          </div>
+          <span class="sr" role="status" id="clip-status"></span>
+        </div>
+        <p id="clip-note">这里仅使用示例图文，不读取你的剪贴板。</p>
       </div>
     </section>
     <section id="effects" aria-labelledby="effects-title">

@@ -162,6 +162,7 @@
     intro.style.setProperty("--hero-y",(!reduced && wide.matches ? arrival*95 : 0)+"px");
     heading.style.setProperty("--heading",continuous ? limit((arrival-.915)/.085) : 1);
     DeskStory.update({box,progress,continuous,reduced});
+    DeskClipboard.update(reduced);
     DeskIme.update(reduced);
     if (reduced) return;
     const effectsBox=track.getBoundingClientRect();

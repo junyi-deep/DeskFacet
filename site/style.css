@@ -59,6 +59,7 @@ nav { display:flex;align-items:center;justify-content:space-between;min-height:v
 .brand,.links,.nav-actions,.github,.nav-cta,footer>div,#motion,.menu { display:flex;align-items:center;justify-content:center }
 .brand { width:fit-content;gap:9px;font-size:23px;font-weight:740;letter-spacing:-.047em;white-space:nowrap }
 .brand img { margin-left:-2px }
+header .brand { flex-shrink:0 }
 header .brand img { filter:drop-shadow(0 3px 5px #1863ed20) }
 .brand span { font-size:.78em;font-weight:630;letter-spacing:-.03em }
 .links { gap:clamp(18px,2.4vw,44px) }
@@ -352,6 +353,9 @@ dialog[open] { animation:enter .4s var(--curve) }
 .lift { transition:opacity .7s var(--curve),translate .82s var(--curve) }
 .lift.wait { opacity:0;translate:0 32px }
 
+@media(min-width:821px) and (max-width:1180px) {
+  nav.shell { width:94vw }
+}
 @media(min-width:821px) and (max-width:1100px) {
   :root { --width:90vw }
   .brand { font-size:21px }
@@ -374,6 +378,9 @@ dialog[open] { animation:enter .4s var(--curve) }
   .nav-cta { padding-inline:14px }
   .tools { gap:1px }
 }
+@media(min-width:821px) and (max-width:880px) {
+  .nav-cta .ico { display:none }
+}
 @media(max-width:820px) {
   :root { --width:min(90vw,660px);--nav:64px }
   .scrolled nav { min-height:var(--nav) }
@@ -381,6 +388,7 @@ dialog[open] { animation:enter .4s var(--curve) }
   .brand { font-size:19px;gap:6px }
   .brand img { width:32px;height:32px }
   .links { display:none;position:absolute;left:0;right:0;top:100%;padding:10px 5vw 18px;flex-direction:column;background:var(--paper);color:var(--ink);gap:0;box-shadow:0 15px 32px -26px #15244477 }
+  .links { max-height:calc(100svh - var(--nav));overflow-y:auto }
   .links a { width:100%;padding:14px 0 }
   .links a::after { content:none }
   .expanded .links { display:flex;animation:appear .25s var(--curve) }

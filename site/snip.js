@@ -194,17 +194,31 @@
     pin.style.left = clamp(x, 6, innerWidth-pin.offsetWidth-6)+"px";
     pin.style.top = clamp(y, 6, innerHeight-pin.offsetHeight-6)+"px";
   }
-  function openPin() {
-    pinImage.width = canvas.width;
-    pinImage.height = canvas.height;
-    pinImage.getContext("2d").drawImage(canvas,0,0);
-    const rect = canvas.getBoundingClientRect();
+  let pinTrigger;
+  function openPin(source,trigger,origin,title) {
+    pinTrigger = trigger;
+    pinImage.width = source.naturalWidth || source.width;
+    pinImage.height = source.naturalHeight || source.height;
+    pinImage.getContext("2d").drawImage(source,0,0);
+    pinImage.setAttribute("aria-label",title+"，拖动或按方向键移动");
+    const rect = origin.getBoundingClientRect();
     pin.hidden = false;
-    keepPin(Math.min(rect.left-80,innerWidth*.46), Math.min(rect.bottom-25,innerHeight*.58));
+    if (source===canvas) {
+      keepPin(Math.min(rect.left-80,innerWidth*.46), Math.min(rect.bottom-25,innerHeight*.58));
+    } else {
+      keepPin(innerWidth-pin.offsetWidth-24,88);
+      if (!document.documentElement.classList.contains("still")) {
+        const x=rect.left+rect.width/2-pin.offsetLeft-pin.offsetWidth/2;
+        const y=rect.top+rect.height/2-pin.offsetTop-pin.offsetHeight/2;
+        pin.animate([{transform:`translate(${x}px,${y}px) scale(.65) rotate(-4deg)`},{transform:"none"}],
+          {duration:420,easing:"cubic-bezier(.2,.76,.17,1)"});
+      }
+    }
     pinImage.focus({ preventScroll:true });
     notify("已贴在网页上，拖动可移动");
   }
   const pinImage = pin.querySelector("canvas");
+  window.DeskPin = {open:openPin,notify};
   window.addEventListener("resize", () => {
     if (!pin.hidden) keepPin(pin.offsetLeft,pin.offsetTop);
   });
@@ -220,7 +234,8 @@
   function closePin() {
     pin.hidden = true;
     pinImage.width = pinImage.height = 0;
-    bar.querySelector("[data-do=pin]").focus({preventScroll:true});
+    pinTrigger?.focus({preventScroll:true});
+    pinTrigger = null;
   }
   pin.querySelector("button").addEventListener("click",closePin);
   const keys = {ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
@@ -238,7 +253,7 @@
     if (name==="undo") {
       drawings[index].pop();
       requestDraw();
-    } else if (name==="pin") openPin();
+    } else if (name==="pin") openPin(canvas,bar.querySelector("[data-do=pin]"),canvas,"风景贴图");
     else if (name==="save") {
       const link = document.createElement("a");
       try { link.href = canvas.toDataURL(); }
