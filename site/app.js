@@ -385,7 +385,10 @@
   // Accept only the exact package URL for this product, repository and tag.
   const repo="junyi-deep/DeskFacet";
   const releases="https://github.com/"+repo+"/releases/";
-  const platform = navigator.maxTouchPoints>1 ? "" : /Mac/.test(navigator.platform)
+  // iPad can report MacIntel, and Windows laptops can have touchscreens.
+  const mobile = /iPhone|iPod|iPad|Android|Mobile/i.test(navigator.userAgent)
+    || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints>0);
+  const platform = mobile ? "" : /Mac/.test(navigator.platform)
     ? "macos" : /Win/.test(navigator.platform) ? "windows" : "";
   if (platform) {
     const button=$("#hero-download");

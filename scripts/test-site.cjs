@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
-const { chromium, webkit } = require("playwright-core");
+const { chromium, webkit, devices } = require("playwright-core");
 
 const root = fs.realpathSync(path.resolve(__dirname, "../dist/site"));
 const repo = process.env.GITHUB_REPOSITORY || "junyi-deep/DeskFacet";
@@ -42,8 +42,10 @@ const fixtures = {
 
 async function check(browser, mode) {
   const origin = "http://127.0.0.1:" + server.address().port;
-  const page = await browser.newPage({ acceptDownloads: false, viewport: { width: 1440, height: 900 },
-    reducedMotion: mode === "normal" ? "no-preference" : "reduce" });
+  const phone = mode === "mobile";
+  const page = await browser.newPage({ acceptDownloads: false,
+    ...(phone ? devices["iPhone 13"] : { viewport: { width: 1440, height: 900 } }),
+    reducedMotion: mode === "normal" || phone ? "no-preference" : "reduce" });
   const errors = [];
   page.setDefaultTimeout(6000);
   page.on("pageerror", error => errors.push(error.message));
@@ -55,7 +57,7 @@ async function check(browser, mode) {
     if (url !== api) { errors.push(url); return route.abort(); }
     requested = true;
     if (mode === "offline") return route.abort("failed");
-    return route.fulfill({ json: { tag_name: tag, html_url: releases + "tag/" + tag, assets: fixtures[mode] },
+    return route.fulfill({ json: { tag_name: tag, html_url: releases + "tag/" + tag, assets: phone ? fixtures.normal : fixtures[mode] },
       headers: { "Access-Control-Allow-Origin": "*" } });
   });
   await page.goto(origin + mount, { waitUntil: "networkidle" });
@@ -64,7 +66,7 @@ async function check(browser, mode) {
   for (const [os, file] of Object.entries({ macos: mac, windows: win })) {
     const links = await page.locator("[data-platform=" + os + "]").evaluateAll(els => els.map(e => e.href));
     assert(links.length >= 2, "platform links for " + os);
-    for (const href of links) assert.equal(href, mode === "normal" ? file.browser_download_url : releases + "latest");
+    for (const href of links) assert.equal(href, mode === "normal" || phone ? file.browser_download_url : releases + "latest");
   }
   if (mode === "normal") {
     assert((await page.textContent(".news [data-release]")).includes(tag));
@@ -72,11 +74,17 @@ async function check(browser, mode) {
       els => els.filter(el => !el.dataset.tip || (!el.textContent.trim() && !el.ariaLabel)).map(el => el.outerHTML));
     assert.deepEqual(noTip, [], "tooltips and accessible names");
     await interactions(page);
+  } else if (phone) {
+    assert.equal(await page.getAttribute("#hero-download", "href"), "#download");
+    await page.locator(".menu").tap();
+    await page.locator(".links a[href='#features']").tap();
+    await page.locator("#gif h3 button").tap();
+    await page.locator("#gif.current").waitFor();
   } else {
     assert(await page.locator("html.still:not(.scroll-story)").count(), "respect system reduced motion");
     assert(await page.locator(".replay").isDisabled());
   }
-  if (mode !== "offline") {
+  if (mode !== "offline" && !phone) {
     for (const width of [1440, 1024, 768, 390, 320]) {
       await page.setViewportSize({ width, height: 820 });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -181,7 +189,7 @@ server.listen(0, "127.0.0.1", async () => {
     browser = process.env.BROWSER === "webkit" ? await webkit.launch() :
       await chromium.launch(executablePath ? { executablePath } : { channel: "chrome" });
     console.log(browser.browserType().name(), browser.version());
-    for (const mode of ["normal", "unsafe", "offline"]) await check(browser, mode);
+    for (const mode of ["normal", "mobile", "unsafe", "offline"]) await check(browser, mode);
   } catch (error) {
     console.error(error);
     process.exitCode = 1;
