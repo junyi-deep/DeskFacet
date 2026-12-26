@@ -14,9 +14,11 @@ if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository):
 owner, project = repository.split("/")
 homepage = f"https://{owner}.github.io/{project}/"
 entry = (root / "site" / "index.html").read_text(encoding="utf-8")
+# The source file can also be opened directly, one level below the shared assets.
+entry = entry.replace('"../assets/', '"assets/')
 entry = entry.replace("junyi-deep/DeskFacet", repository)
 entry = entry.replace("https://junyi-deep.github.io/DeskFacet/", homepage)
-for name in ("style.css", "app.js", "snip.js", "ribbon.js"):
+for name in ("style.css", "ime.css", "app.js", "snip.js", "story.js", "ribbon.js", "ime.js"):
     source = (root / "site" / name).read_text(encoding="utf-8")
     source = source.replace("junyi-deep/DeskFacet", repository)
     # Keep returning visitors on matching HTML, styles and scripts after deployment.

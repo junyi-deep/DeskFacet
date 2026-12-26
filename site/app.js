@@ -12,7 +12,10 @@
   const effects = $("#effects");
   const systemReduced = matchMedia("(prefers-reduced-motion: reduce)");
   const wide = matchMedia("(min-width: 821px) and (min-height: 680px)");
-  const storyViewport = matchMedia("(min-height: 680px)");
+  // The small viewport height does not change as a mobile browser hides its bars.
+  const viewport = document.createElement("div");
+  viewport.style.cssText="position:fixed;visibility:hidden;width:0;height:100svh;pointer-events:none";
+  document.body.append(viewport);
   const limit = value => Math.max(0, Math.min(1, value));
   const motion = $("#motion");
   let reduced = systemReduced.matches;
@@ -22,7 +25,7 @@
   DeskEffects.init($("#effects-layer"));
 
   function icon(node, name) {
-    node.querySelector("use").setAttribute("href", "media/glyphs.svg#" + name);
+    node.querySelector("use").setAttribute("href", "#df-icon-" + name);
   }
   function label(node,text,tip=text) {
     node.setAttribute("aria-label", text);
@@ -110,21 +113,16 @@
       item.querySelector(".description").inert = !selected;
     });
     $(".stage-index span").textContent = String(index+1).padStart(2,"0");
-    stage.style.setProperty("--progress",index*100+"%");
-    if (!root.classList.contains("scroll-story") && index===3) {
-      animate($(".panorama div"),[{translate:"0 0"},{translate:"0 -42%"},{translate:"0 -24%"}],3100);
-    }
   }
-  let target = null, settle;
   function goFeature(index) {
-    select(index);
-    if (!root.classList.contains("scroll-story")) return;
-    target = index;
+    if (!root.classList.contains("scroll-story")) {
+      select(index);
+      requestUpdate();
+      return;
+    }
     const distance = featureArea.offsetHeight - shell.offsetHeight;
     const top = scrollY + featureArea.getBoundingClientRect().top + distance * index / (features.length-1);
     window.scrollTo({top,behavior:"smooth"});
-    clearTimeout(settle);
-    settle = setTimeout(()=>{target=null;requestUpdate();},900);
   }
   features.forEach((item,i) => item.querySelector("button").addEventListener("click",()=>goFeature(i)));
   function routeFeature() {
@@ -134,11 +132,11 @@
   window.addEventListener("hashchange",routeFeature);
   const navigation = all(".links a").map(a=>[a,$(a.hash)]);
   const keys = $(".keyboard");
-  const screen = $(".desktop");
-  const intro = $(".intro"), sample = $("#selection");
+  const keycaps = Array.from(keys.querySelectorAll("button"));
+  const intro = $(".intro");
   const track = $(".track");
   const shell = $(".feature-shell");
-  const counter = $(".rec-bar b");
+  const heading = $(".feature-heading");
   const wave = $("#wave");
   const length = wave.getTotalLength();
   function trace(progress) {
@@ -156,35 +154,28 @@
       if (r.top<height*.36 && r.bottom>height*.36) link.setAttribute("aria-current","location");
       else link.removeAttribute("aria-current");
     }
-    if (reduced) return;
-    const heroRect=hero.getBoundingClientRect();
-    if (heroRect.bottom>0 && wide.matches) {
-      const p=limit(-heroRect.top/height);
-      intro.style.setProperty("--hero-y", p*100+"px");
-      sample.style.setProperty("--float", p*-78+"px");
-      sample.style.setProperty("--tilt", p*20+"deg");
-      sample.style.setProperty("--turn", p*-22+"deg");
-    }
     const box=featureArea.getBoundingClientRect();
-    if (box.top<height && box.bottom>0 && storyViewport.matches) {
-      const p=limit(-box.top/(box.height-shell.offsetHeight))*(features.length-1);
-      const index=Math.round(p);
-      if (target===null || target===index) {
-        select(index);
-        target=null;
-      }
-      screen.style.setProperty("--parallax",(p-index).toFixed(3));
-      screen.style.setProperty("--long-offset",-45*limit(p-2.5)+"%");
-      const seconds=String(Math.round(5*limit((p-3.5)*2)));
-      if (counter.textContent!==seconds) counter.textContent=seconds;
-    }
+    const continuous=root.classList.contains("scroll-story");
+    const progress=continuous ? limit(-box.top/(box.height-shell.offsetHeight))*(features.length-1) : active;
+    if (continuous && box.top<height && box.bottom>0) select(Math.round(progress));
+    const arrival=limit(1-box.top/hero.offsetHeight);
+    intro.style.setProperty("--hero-y",(!reduced && wide.matches ? arrival*95 : 0)+"px");
+    heading.style.setProperty("--heading",continuous ? limit((arrival-.915)/.085) : 1);
+    DeskStory.update({box,progress,continuous,reduced});
+    DeskIme.update(reduced);
+    if (reduced) return;
     const effectsBox=track.getBoundingClientRect();
     if (effectsBox.top<height && effectsBox.bottom>0) {
       trace(limit((height-effectsBox.top)/(height*.46)));
     }
-    const keyboard=keys.getBoundingClientRect();
+    const keyboard=keys.parentElement.getBoundingClientRect();
     if (keyboard.top<height && keyboard.bottom>0) {
-      keys.style.setProperty("--key-angle",10+34*limit((keyboard.top/height-.12)*1.15)+"deg");
+      const travel=limit((height-keyboard.top)/Math.min(height*.58,keyboard.height));
+      keys.style.setProperty("--key-angle",10+32*(1-travel)+"deg");
+      keycaps.forEach((key,i)=>{
+        const u=limit(1-(travel-i*.055)/.61);
+        key.style.setProperty("--rise",u*u*68+"px");
+      });
     }
   }
   function requestUpdate() {
@@ -192,9 +183,10 @@
   }
   window.addEventListener("scroll",()=>{hideTip();requestUpdate();},{passive:true});
   window.addEventListener("resize",requestUpdate);
-  for (const event of ["wheel","touchstart"]) {
-    window.addEventListener(event,()=>{target=null;},{passive:true});
-  }
+  $("#selection canvas").addEventListener("painted", ()=>{
+    if (scrollY>0 || reduced) requestUpdate();
+  });
+  new ResizeObserver(requestUpdate).observe(stage);
   // Only nearby surfaces tilt. The stage stays readable at its extremes.
   function tilt(el) {
     el.addEventListener("pointermove",e=>{
@@ -210,10 +202,6 @@
   }
   tilt(stage);
   tilt($(".play-field"));
-  // Begin drawing when the desktop comes into view, even after a long stay in the hero.
-  new IntersectionObserver(([entry])=>{
-    stage.classList.toggle("onstage",entry.intersectionRatio>=.28);
-  },{threshold:.28}).observe(stage);
   const reveal = new IntersectionObserver(entries=>{
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
@@ -243,13 +231,6 @@
   }));
   $("#trail-toggle").addEventListener("click",()=>{state.enabled=!state.enabled;configureEffects(state.enabled);});
   $("#click-toggle").addEventListener("click",()=>{state.clicks=!state.clicks;configureEffects(state.clicks);});
-  $("#ime-switch").addEventListener("click",e=>{
-    const english=$(".ime-demo").classList.toggle("english");
-    e.currentTarget.setAttribute("aria-checked",!english);
-    e.currentTarget.textContent=english ? "EN" : "中";
-    $("#ime-text").textContent=english ? " for Mac" : "，屏间";
-    animate($(".typing i"),[{scale:".7"},{scale:"1.14"},{scale:"1"}]);
-  });
   keys.addEventListener("click",event=>{
     const button=event.target.closest("button");
     if (!button) return;
@@ -354,12 +335,7 @@
   function applyMotion() {
     reduced=systemReduced.matches || preference==="reduce";
     root.classList.toggle("still",reduced);
-    root.classList.toggle("scroll-story",!reduced && storyViewport.matches);
-    if (!wide.matches || reduced) {
-      for (const node of [intro,sample,screen]) {
-        for (const name of ["--hero-y","--float","--tilt","--turn","--parallax","--long-offset"]) node.style.removeProperty(name);
-      }
-    }
+    root.classList.toggle("scroll-story",!reduced && viewport.offsetHeight>=640);
     motion.setAttribute("aria-pressed",reduced);
     motion.querySelector("span").textContent=systemReduced.matches?"已跟随系统减少动效":reduced?"开启动效":"减少动效";
     motion.disabled=systemReduced.matches;
@@ -376,7 +352,7 @@
     applyMotion();
   });
   wide.addEventListener("change",applyMotion);
-  storyViewport.addEventListener("change",applyMotion);
+  new ResizeObserver(()=>requestAnimationFrame(applyMotion)).observe(viewport);
   systemReduced.addEventListener("change",applyMotion);
   select(0);
   applyMotion();

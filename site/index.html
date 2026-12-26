@@ -11,26 +11,59 @@
   <meta property="og:url" content="https://junyi-deep.github.io/DeskFacet/">
   <meta property="og:image" content="https://junyi-deep.github.io/DeskFacet/media/peak.webp">
   <link rel="canonical" href="https://junyi-deep.github.io/DeskFacet/">
-  <link rel="icon" type="image/svg+xml" href="assets/icons/app.svg">
+  <link rel="icon" type="image/svg+xml" href="../assets/icons/app.svg">
   <link rel="preload" as="image" href="media/peak.webp" fetchpriority="high">
   <link rel="stylesheet" href="style.css">
   <script defer src="ribbon.js"></script>
   <script defer src="snip.js"></script>
+  <link rel="stylesheet" href="ime.css">
+  <script defer src="story.js"></script>
+  <script defer src="ime.js"></script>
   <script defer src="app.js"></script>
   <title>DeskFacet 屏间 · 免费开源的截图、贴图与 OCR 工具</title>
 </head>
 <body id="top">
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="df-icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="df-icon-github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.7 22.6c.6.1.8-.2.8-.6v-2.2c-3.2.7-3.9-1.4-3.9-1.4-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.2.7-1.5-2.5-.3-5.2-1.3-5.2-5.8 0-1.3.4-2.3 1.2-3.1-.1-.3-.6-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.7 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.1c0 .4.2.7.8.6A11.6 11.6 0 0 0 12 .7Z"/></symbol>
+    <symbol id="df-icon-apple" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M17.3 1c0 1.5-.5 2.9-1.5 4-1 1.1-2.3 1.7-3.7 1.6-.2-1.4.6-3 1.5-4A5.4 5.4 0 0 1 17.3 1ZM21 8.8c-2 1.2-2.9 3-2.6 4.9.2 2 1.3 3.4 3.2 4.2-.4 1.2-1.1 2.4-1.8 3.4-1 1.3-1.8 2.2-3.2 2.2-1.2 0-2.1-.9-3.8-.9s-2.6.9-3.9.9c-1.3 0-2.3-1-3.3-2.5C1.8 15.6 1.3 9.3 6.2 7.4c2.7-1.1 4.8.6 6.2.6 1.3 0 3.4-1.6 5.8-.9A5.2 5.2 0 0 1 21 8.8Z"/></symbol>
+    <symbol id="df-icon-windows" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 4.5 10.2 3.4V11H2zm9.6-1.3L22 1.8V11H11.6zM2 12.5h8.2v7.8L2 19.1zm9.6 0H22v9.6l-10.4-1.5z"/></symbol>
+    <symbol id="df-icon-play" viewBox="0 0 24 24"><path d="M6 4.8a1.2 1.2 0 0 1 1.85-1L20 11a1.2 1.2 0 0 1 0 2L7.85 20.2a1.2 1.2 0 0 1-1.85-1Z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="df-icon-pause" viewBox="0 0 24 24"><path d="M7.5 5v14m9-14v14" stroke-width="4"/></symbol>
+    <symbol id="df-icon-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="df-icon-next" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="df-icon-external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="df-icon-menu" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></symbol>
+    <symbol id="df-icon-close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+    <symbol id="df-icon-mouse" viewBox="0 0 24 24"><rect x="5" y="1" width="14" height="22" rx="7"/><path d="M12 6v4"/></symbol>
+    <symbol id="df-icon-pointer" viewBox="0 0 24 24"><path d="m3.8 3.4 6.7 17.2 2.3-7.9 7.9-2.3z"/></symbol>
+    <symbol id="df-icon-rect" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.3"/></symbol>
+    <symbol id="df-icon-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></symbol>
+    <symbol id="df-icon-pen" viewBox="0 0 24 24"><path d="M4.7 15.1 16.8 3a1.8 1.8 0 0 1 2.6 0L21 4.6a1.8 1.8 0 0 1 0 2.6L8.9 19.3 3 21zM14.5 5.5l4 4"/></symbol>
+    <symbol id="df-icon-undo" viewBox="0 0 24 24"><path d="m8 4-5 5 5 5M4 9h10c8.4 0 8.4 11 0 11h-3"/></symbol>
+    <symbol id="df-icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M15 5V4a2 2 0 0 0-2-2H5a3 3 0 0 0-3 3v8a2 2 0 0 0 2 2h1"/></symbol>
+    <symbol id="df-icon-pin" viewBox="0 0 24 24"><path d="M7 3h10m-9 0 .8 7c.2 1.8-3.8 2-3.8 5h14c0-3-4-3.2-3.8-5l.8-7M12 15v7"/></symbol>
+    <symbol id="df-icon-capture" viewBox="0 0 24 24"><path d="M3 9V5a2 2 0 0 1 2-2h4M15 3h4a2 2 0 0 1 2 2v4m0 6v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4M8 12h8m-4-4v8"/></symbol>
+    <symbol id="df-icon-ocr" viewBox="0 0 24 24"><path d="M3 7V4a1 1 0 0 1 1-1h3m10 0h3a1 1 0 0 1 1 1v3m0 10v3a1 1 0 0 1-1 1h-3M7 21H4a1 1 0 0 1-1-1v-3m5-8V8h8v1m-4-1v8m-2 0h4"/></symbol>
+    <symbol id="df-icon-long" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="3"/><path d="M12 6v12m-3-3 3 3 3-3M9 9l3-3 3 3"/></symbol>
+    <symbol id="df-icon-gif" viewBox="0 0 24 24"><rect x="2" y="5" width="15" height="14" rx="3"/><path d="m17 10 5-3v10l-5-3Z"/></symbol>
+    <symbol id="df-icon-expand" viewBox="0 0 24 24"><path d="M14 3h7v7m0-7-7 7M3 14v7h7m-7 0 7-7"/></symbol>
+    <symbol id="df-icon-spark" viewBox="0 0 24 24"><path d="M10 4Q9 13 2 14q7 1 8 8 1-7 8-8-7-1-8-10ZM19 2v6m-3-3h6"/></symbol>
+    <symbol id="df-icon-plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+    <symbol id="df-icon-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="df-icon-motion" viewBox="0 0 24 24"><path d="M1 8h5M3 12h6m-8 4h5"/><path d="M8 5a8 8 0 1 1 0 14"/><circle cx="14" cy="12" r="2.4"/></symbol>
+  </svg>
   <a class="skip-link" href="#main">跳到主要内容</a>
   <header>
     <nav class="shell" aria-label="主导航">
-      <a class="brand" href="#top" aria-label="DeskFacet 屏间首页" data-tip="回到顶部"><img src="assets/icons/app.svg" width="38" height="38" alt="">DeskFacet<span>屏间</span></a>
+      <a class="brand" href="#top" aria-label="DeskFacet 屏间首页" data-tip="回到顶部"><img src="../assets/icons/app.svg" width="38" height="38" alt="">DeskFacet<span>屏间</span></a>
       <div class="links" id="nav-links">
-        <a href="#features">功能亮点</a><a href="#effects">特效体验</a><a href="#shortcuts">快捷键</a><a href="#faq">常见问题</a>
+        <a href="#features">功能亮点</a><a href="#effects">特效体验</a><a href="#ime">输入法指示器</a><a href="#shortcuts">快捷键</a><a href="#faq">常见问题</a>
       </div>
       <div class="nav-actions">
-        <a class="github" href="https://github.com/junyi-deep/DeskFacet" aria-label="查看 GitHub 源码" data-tip="前往 GitHub 仓库"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#github"/></svg><span>GitHub</span></a>
-        <a class="nav-cta" href="#download" data-tip="选择 macOS 或 Windows 安装包">免费下载<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#download"/></svg></a>
-        <button type="button" class="menu" data-tip="展开导航" aria-controls="nav-links" aria-expanded="false" aria-label="展开导航"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#menu"/></svg></button>
+        <a class="github" href="https://github.com/junyi-deep/DeskFacet" aria-label="查看 GitHub 源码" data-tip="前往 GitHub 仓库"><svg class="ico" aria-hidden="true"><use href="#df-icon-github"/></svg><span>GitHub</span></a>
+        <a class="nav-cta" href="#download" data-tip="选择 macOS 或 Windows 安装包">免费下载<svg class="ico" aria-hidden="true"><use href="#df-icon-download"/></svg></a>
+        <button type="button" class="menu" data-tip="展开导航" aria-controls="nav-links" aria-expanded="false" aria-label="展开导航"><svg class="ico" aria-hidden="true"><use href="#df-icon-menu"/></svg></button>
       </div>
     </nav>
   </header>
@@ -43,21 +76,21 @@
       <div class="hero-wash"></div>
       <div class="shell hero-contents">
         <div class="intro">
-          <a class="news" href="https://github.com/junyi-deep/DeskFacet/releases/latest" data-tip="查看最新版本的发行说明"><span class="beacon"></span><span data-release>查看最新版本</span><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#chevron"/></svg></a>
+          <a class="news" href="https://github.com/junyi-deep/DeskFacet/releases/latest" data-tip="查看最新版本的发行说明"><span class="beacon"></span><span data-release>查看最新版本</span><svg class="ico" aria-hidden="true"><use href="#df-icon-chevron"/></svg></a>
           <h1 id="hero-title">随手一截，<br><em>随处一贴。</em></h1>
           <p>截图、标注、贴图、文字识别与 GIF 录制，<br>用一款轻巧的开源工具，在本地完成。</p>
           <div class="actions">
             <div class="download-group">
-              <a id="hero-download" class="cta primary" href="#download" data-tip="选择适合你的桌面版本"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#download"/></svg><span>免费下载</span></a>
-              <button id="choose-os" aria-label="选择其他平台" aria-expanded="false" aria-controls="os-list" data-tip="选择其他平台"><svg class="ico down" aria-hidden="true"><use href="media/glyphs.svg#chevron"/></svg></button>
+              <a id="hero-download" class="cta primary" href="#download" data-tip="选择适合你的桌面版本"><svg class="ico" aria-hidden="true"><use href="#df-icon-download"/></svg><span>免费下载</span></a>
+              <button id="choose-os" aria-label="选择其他平台" aria-expanded="false" aria-controls="os-list" data-tip="选择其他平台"><svg class="ico down" aria-hidden="true"><use href="#df-icon-chevron"/></svg></button>
               <div id="os-list" hidden>
-                <a href="https://github.com/junyi-deep/DeskFacet/releases/latest" data-platform="macos" data-tip="获取 Apple Silicon 版"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#apple"/></svg>macOS<small>Apple Silicon</small></a>
-                <a href="https://github.com/junyi-deep/DeskFacet/releases/latest" data-platform="windows" data-tip="获取 Windows 64 位便携版"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#windows"/></svg>Windows<small>AMD64</small></a>
+                <a href="https://github.com/junyi-deep/DeskFacet/releases/latest" data-platform="macos" data-tip="获取 Apple Silicon 版"><svg class="ico" aria-hidden="true"><use href="#df-icon-apple"/></svg>macOS<small>Apple Silicon</small></a>
+                <a href="https://github.com/junyi-deep/DeskFacet/releases/latest" data-platform="windows" data-tip="获取 Windows 64 位便携版"><svg class="ico" aria-hidden="true"><use href="#df-icon-windows"/></svg>Windows<small>AMD64</small></a>
               </div>
             </div>
-            <button class="cta watch" id="watch" data-tip="播放五个功能的演示"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#play"/></svg>观看演示</button>
+            <button class="cta watch" id="watch" data-tip="播放五个功能的演示"><svg class="ico" aria-hidden="true"><use href="#df-icon-play"/></svg>观看演示</button>
           </div>
-          <div class="platforms"><span><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#apple"/></svg>macOS</span><i></i><span><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#windows"/></svg>Windows</span></div>
+          <div class="platforms"><span><svg class="ico" aria-hidden="true"><use href="#df-icon-apple"/></svg>macOS</span><i></i><span><svg class="ico" aria-hidden="true"><use href="#df-icon-windows"/></svg>Windows</span></div>
         </div>
         <div class="sample" role="group" aria-label="网页截图体验">
           <div id="selection" tabindex="0" aria-label="风景选区，可拖动或用方向键移动，Shift 加方向键调整大小" aria-describedby="sample-help">
@@ -72,92 +105,101 @@
               </svg>
             </div>
             <div class="tools" role="group" aria-label="选区标注工具">
-              <button data-tool="move" aria-pressed="true" aria-label="移动选区" data-tip="移动选区 · 1"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#pointer"/></svg></button>
+              <button data-tool="move" aria-pressed="true" aria-label="移动选区" data-tip="移动选区 · 1"><svg class="ico" aria-hidden="true"><use href="#df-icon-pointer"/></svg></button>
               <i></i>
-              <button data-tool="rect" aria-pressed="false" aria-label="矩形" data-tip="矩形 · 2"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#rect"/></svg></button>
-              <button data-tool="circle" aria-pressed="false" aria-label="椭圆" data-tip="椭圆 · 3"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#circle"/></svg></button>
-              <button data-tool="arrow" aria-pressed="false" aria-label="箭头" data-tip="箭头 · 5"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#external"/></svg></button>
-              <button data-tool="pen" aria-pressed="false" aria-label="画笔" data-tip="画笔 · 6"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#pen"/></svg></button>
-              <button data-do="undo" aria-label="撤销标注" data-tip="撤销标注" aria-disabled="true"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#undo"/></svg></button>
+              <button data-tool="rect" aria-pressed="false" aria-label="矩形" data-tip="矩形 · 2"><svg class="ico" aria-hidden="true"><use href="#df-icon-rect"/></svg></button>
+              <button data-tool="circle" aria-pressed="false" aria-label="椭圆" data-tip="椭圆 · 3"><svg class="ico" aria-hidden="true"><use href="#df-icon-circle"/></svg></button>
+              <button data-tool="arrow" aria-pressed="false" aria-label="箭头" data-tip="箭头 · 5"><svg class="ico" aria-hidden="true"><use href="#df-icon-external"/></svg></button>
+              <button data-tool="pen" aria-pressed="false" aria-label="画笔" data-tip="画笔 · 6"><svg class="ico" aria-hidden="true"><use href="#df-icon-pen"/></svg></button>
+              <button data-do="undo" aria-label="撤销标注" data-tip="撤销标注" aria-disabled="true"><svg class="ico" aria-hidden="true"><use href="#df-icon-undo"/></svg></button>
               <i></i>
-              <button data-do="pin" aria-label="将图钉在网页上" data-tip="将选区贴在网页上 · P"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#pin"/></svg></button>
-              <button data-do="save" aria-label="下载标注图片" data-tip="下载选区 PNG"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#download"/></svg></button>
-              <button data-do="copy" aria-label="复制选区图片" data-tip="复制选区图片"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#copy"/></svg></button>
+              <button data-do="pin" aria-label="将图钉在网页上" data-tip="将选区贴在网页上 · P"><svg class="ico" aria-hidden="true"><use href="#df-icon-pin"/></svg></button>
+              <button data-do="save" aria-label="下载标注图片" data-tip="下载选区 PNG"><svg class="ico" aria-hidden="true"><use href="#df-icon-download"/></svg></button>
+              <button data-do="copy" aria-label="复制选区图片" data-tip="复制选区图片"><svg class="ico" aria-hidden="true"><use href="#df-icon-copy"/></svg></button>
             </div>
           </div>
           <p id="sample-help" class="sr">在示例照片上拖动选区，或点击工具栏后在框内绘制。所有操作都只作用于这张照片。</p>
         </div>
       </div>
       <div class="shell hero-foot">
-        <a class="scroll-cue" href="#features" data-tip="滚动查看功能亮点"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#mouse"/></svg>向下探索<svg class="ico down" aria-hidden="true"><use href="media/glyphs.svg#chevron"/></svg></a>
+        <a class="scroll-cue" href="#features" data-tip="滚动查看功能亮点"><svg class="ico" aria-hidden="true"><use href="#df-icon-mouse"/></svg>向下探索<svg class="ico down" aria-hidden="true"><use href="#df-icon-chevron"/></svg></a>
         <div class="scene-controls" role="group" aria-label="切换示例风景">
           <span class="scene-label" aria-live="polite">雪山晨曦</span>
           <span class="scene-count"><b>01</b> / 03</span>
-          <button data-scene="-1" aria-label="上一张风景" data-tip="上一张风景"><svg class="ico prev" aria-hidden="true"><use href="media/glyphs.svg#next"/></svg></button>
-          <button data-scene="1" aria-label="下一张风景" data-tip="下一张风景"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#next"/></svg></button>
+          <button data-scene="-1" aria-label="上一张风景" data-tip="上一张风景"><svg class="ico prev" aria-hidden="true"><use href="#df-icon-next"/></svg></button>
+          <button data-scene="1" aria-label="下一张风景" data-tip="下一张风景"><svg class="ico" aria-hidden="true"><use href="#df-icon-next"/></svg></button>
         </div>
       </div>
     </section>
 
     <section id="features" aria-labelledby="feature-title">
       <div class="shell feature-shell">
-        <div class="feature-heading lift"><p class="eyebrow">功能亮点</p><h2 id="feature-title">一次框选，<em>五种用法。</em></h2></div>
+        <div class="feature-heading"><p class="eyebrow">功能亮点</p><h2 id="feature-title">一次框选，<em>五种用法。</em></h2></div>
         <div class="feature-grid">
           <div class="feature-nav">
-            <article id="capture" class="feature current">
-              <h3><button data-tip="查看截图与标注演示" aria-label="截图与标注" aria-controls="detail-0" aria-expanded="true"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#capture"/></svg><span>截图与标注</span><small aria-hidden="true">标注</small><kbd>F1</kbd></button></h3>
-              <div class="description" id="detail-0"><div>
-                <p>按 F1 框选或吸附窗口，在选区里圈重点、画箭头、打码或添加水印。每一步都可以撤销。</p>
-                <a data-preview href="assets/screenshots/annotation.jpg" data-alt="矩形和箭头标注与选区下方的工具栏" data-tip="放大实际应用截图">查看实拍<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#expand"/></svg></a>
-              </div></div>
-            </article>
-            <article id="pin" class="feature">
-              <h3><button data-tip="查看桌面贴图演示" aria-label="桌面贴图" aria-controls="detail-1" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#pin"/></svg><span>桌面贴图</span><small aria-hidden="true">贴图</small><kbd>F3</kbd></button></h3>
+            <article id="pin" class="feature current">
+              <h3><button data-tip="查看桌面贴图演示" aria-label="桌面贴图" aria-controls="detail-1" aria-expanded="true"><svg class="ico" aria-hidden="true"><use href="#df-icon-pin"/></svg><span>桌面贴图</span><small aria-hidden="true">贴图</small><kbd>F3</kbd></button></h3>
               <div class="description" id="detail-1"><div>
                 <p>按 F3 把剪贴板里的参考图贴到桌面。每张都能单独拖动、缩放和调节透明度，还能让鼠标穿透。</p>
-                <a data-preview href="assets/screenshots/pin.jpg" data-alt="置顶贴图和右键操作菜单" data-tip="放大实际应用截图">查看实拍<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#expand"/></svg></a>
+                <a data-preview href="../assets/screenshots/pin.jpg" data-alt="置顶贴图和右键操作菜单" data-tip="放大实际应用截图">查看实拍<svg class="ico" aria-hidden="true"><use href="#df-icon-expand"/></svg></a>
+              </div></div>
+            </article>
+            <article id="capture" class="feature">
+              <h3><button data-tip="查看截图与标注演示" aria-label="截图与标注" aria-controls="detail-0" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#df-icon-capture"/></svg><span>截图与标注</span><small aria-hidden="true">标注</small><kbd>F1</kbd></button></h3>
+              <div class="description" id="detail-0"><div>
+                <p>按 F1 框选或吸附窗口，在选区里圈重点、画箭头、打码或添加水印。每一步都可以撤销。</p>
+                <a data-preview href="../assets/screenshots/annotation.jpg" data-alt="矩形和箭头标注与选区下方的工具栏" data-tip="放大实际应用截图">查看实拍<svg class="ico" aria-hidden="true"><use href="#df-icon-expand"/></svg></a>
               </div></div>
             </article>
             <article id="ocr" class="feature">
-              <h3><button data-tip="查看本地文字识别演示" aria-label="本地文字识别" aria-controls="detail-2" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#ocr"/></svg><span>本地文字识别</span><small aria-hidden="true">OCR</small><kbd>O</kbd></button></h3>
+              <h3><button data-tip="查看本地文字识别演示" aria-label="本地文字识别" aria-controls="detail-2" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#df-icon-ocr"/></svg><span>本地文字识别</span><small aria-hidden="true">OCR</small><kbd>O</kbd></button></h3>
               <div class="description" id="detail-2"><div>
                 <p>从截图或贴图中提取文字，直接编辑、复制。代码支持语法高亮和格式化，简单表格可导出为 TSV。</p>
-                <a data-preview href="assets/screenshots/ocr.jpg" data-alt="选区下方的代码识别编辑器" data-tip="放大实际应用截图">查看实拍<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#expand"/></svg></a>
+                <a data-preview href="../assets/screenshots/ocr.jpg" data-alt="选区下方的代码识别编辑器" data-tip="放大实际应用截图">查看实拍<svg class="ico" aria-hidden="true"><use href="#df-icon-expand"/></svg></a>
               </div></div>
             </article>
             <article id="long-capture" class="feature">
-              <h3><button data-tip="查看滚动长截图演示" aria-label="滚动长截图" aria-controls="detail-3" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#long"/></svg><span>滚动长截图</span><small aria-hidden="true">长截图</small><kbd>L</kbd></button></h3>
+              <h3><button data-tip="查看滚动长截图演示" aria-label="滚动长截图" aria-controls="detail-3" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#df-icon-long"/></svg><span>滚动长截图</span><small aria-hidden="true">长截图</small><kbd>L</kbd></button></h3>
               <div class="description" id="detail-3"><div>
                 <p>横向或纵向滚动网页、文档和聊天记录，自动匹配重叠区域。完成后可以继续标注、贴图或保存。</p>
-                <a data-preview href="assets/screenshots/long-capture.jpg" data-alt="多段滚动内容拼接后的长图" data-tip="放大实际应用截图">查看实拍<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#expand"/></svg></a>
+                <a data-preview href="../assets/screenshots/long-capture.jpg" data-alt="多段滚动内容拼接后的长图" data-tip="放大实际应用截图">查看实拍<svg class="ico" aria-hidden="true"><use href="#df-icon-expand"/></svg></a>
               </div></div>
             </article>
             <article id="gif" class="feature">
-              <h3><button data-tip="查看GIF 录制演示" aria-label="GIF 录制" aria-controls="detail-4" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#gif"/></svg><span>GIF 录制</span><small aria-hidden="true">GIF</small><kbd>G</kbd></button></h3>
+              <h3><button data-tip="查看GIF 录制演示" aria-label="GIF 录制" aria-controls="detail-4" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#df-icon-gif"/></svg><span>GIF 录制</span><small aria-hidden="true">GIF</small><kbd>G</kbd></button></h3>
               <div class="description" id="detail-4"><div>
                 <p>框选一个小区域，录下操作步骤。可以调整帧率、显示鼠标、暂停录制，预览后再保存。</p>
-                <a data-preview href="assets/screenshots/gif.jpg" data-alt="录制区域和下方的 GIF 控制栏" data-tip="放大实际应用截图">查看实拍<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#expand"/></svg></a>
+                <a data-preview href="../assets/screenshots/gif.jpg" data-alt="录制区域和下方的 GIF 控制栏" data-tip="放大实际应用截图">查看实拍<svg class="ico" aria-hidden="true"><use href="#df-icon-expand"/></svg></a>
               </div></div>
             </article>
           </div>
           <div class="stage" aria-hidden="true">
             <div class="desktop">
               <img class="desk-wall" alt="" src="media/coast.webp" loading="lazy">
-              <div class="desk-top"><img src="assets/icons/app.svg" alt="">DeskFacet <span>屏间</span><span>09:41</span></div>
-              <div class="showcase visible">
-                <div class="crop-demo"><div class="crop-line"><span>720 × 480 px</span><svg viewBox="0 0 400 250"><path d="M198 16C313-8 299 162 215 161S130 20 217 12M42 168Q73 121 132 108L109 96M132 108L117 130" pathLength="1"/></svg></div></div>
-                <div class="demo-palette"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#pointer"/></svg><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#rect"/></svg><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#circle"/></svg><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#external"/></svg><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#pen"/></svg><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#undo"/></svg><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#pin"/></svg><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#copy"/></svg></div>
+              <div class="desk-top"><img src="../assets/icons/app.svg" alt="">DeskFacet <span>屏间</span><span>09:41</span></div>
+              <div class="showcase visible"><div class="pinned-photo back"></div></div>
+              <div class="showcase">
+                <div class="demo-palette"><svg class="ico" aria-hidden="true"><use href="#df-icon-pointer"/></svg><svg class="ico" aria-hidden="true"><use href="#df-icon-rect"/></svg><svg class="ico" aria-hidden="true"><use href="#df-icon-circle"/></svg><svg class="ico" aria-hidden="true"><use href="#df-icon-external"/></svg><svg class="ico" aria-hidden="true"><use href="#df-icon-pen"/></svg><svg class="ico" aria-hidden="true"><use href="#df-icon-undo"/></svg><svg class="ico" aria-hidden="true"><use href="#df-icon-pin"/></svg><svg class="ico" aria-hidden="true"><use href="#df-icon-copy"/></svg></div>
               </div>
-              <div class="showcase"><div class="pinned-photo back"></div><div class="pinned-photo front"><img alt="" hidden><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#pin"/></svg></div></div>
               <div class="showcase">
                 <div class="paper code-scan"><b>DeskFacet</b> &nbsp; / &nbsp; preferences.json<br><span>{ "capture": "F1", "pin": "F3" }</span></div>
-                <div class="paper code-result"><small><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#ocr"/></svg> OCR <span>JSON</span><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#copy"/></svg></small><code>{<br>　<span>"capture"</span>: <b>"F1"</b>,<br>　<span>"pin"</span>: <b>"F3"</b><br>}</code></div>
+                <div class="paper code-result"><small><svg class="ico" aria-hidden="true"><use href="#df-icon-ocr"/></svg> OCR <span>JSON</span><svg class="ico" aria-hidden="true"><use href="#df-icon-copy"/></svg></small><code>{<br>　<span>"capture"</span>: <b>"F1"</b>,<br>　<span>"pin"</span>: <b>"F3"</b><br>}</code></div>
               </div>
               <div class="showcase">
                 <div class="paper panorama"><div><b>旅行手记</b><img loading="lazy" src="media/peak.webp" alt=""><span>01　日照金山</span><img loading="lazy" src="media/coast.webp" alt=""><span>02　沿海公路</span><img loading="lazy" src="media/air.webp" alt=""><span>03　飞越山谷</span></div></div>
-                <div class="long-chip"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#long"/></svg> 长截图</div>
+                <div class="long-chip"><svg class="ico" aria-hidden="true"><use href="#df-icon-long"/></svg> 长截图</div>
               </div>
-              <div class="showcase"><div class="recording"></div><div class="rec-bar"><i></i> 00:0<b>3</b> <svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#pause"/></svg> <svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#rect"/></svg> <span>15 FPS</span></div></div>
+              <div class="showcase"><div class="recording"></div><div class="rec-bar"><i></i> 00:0<b>3</b> <svg class="ico" aria-hidden="true"><use href="#df-icon-pause"/></svg> <svg class="ico" aria-hidden="true"><use href="#df-icon-rect"/></svg> <span>15 FPS</span></div></div>
+            </div>
+            <div class="pin-plane">
+              <div class="pinned-photo front">
+                <canvas></canvas>
+                <svg class="ico" aria-hidden="true"><use href="#df-icon-pin"/></svg>
+                <svg class="markup" viewBox="0 0 400 250" preserveAspectRatio="none" aria-hidden="true">
+                  <path d="M196 30C280 20 284 126 204 124S137 38 207 27" pathLength="1"/>
+                  <path d="M48 172Q84 118 138 98L113 89M138 98L124 122" pathLength="1"/>
+                </svg>
+              </div>
             </div>
             <div class="stage-index"><span>01</span><i></i>05</div>
           </div>
@@ -180,7 +222,7 @@
             <button role="switch" aria-checked="true" id="trail-toggle" data-tip="开启或关闭网页鼠标拖尾">鼠标拖尾 <span></span></button>
             <button role="switch" aria-checked="true" id="click-toggle" data-tip="开启或关闭网页点击涟漪">点击涟漪 <span></span></button>
           </div>
-          <a data-preview class="more" href="assets/screenshots/trail.jpg" data-alt="桌面应用中的柔光丝带偏好设置" data-tip="放大拖尾偏好设置">查看应用设置<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#external"/></svg></a>
+          <a data-preview class="more" href="../assets/screenshots/trail.jpg" data-alt="桌面应用中的柔光丝带偏好设置" data-tip="放大拖尾偏好设置">查看应用设置<svg class="ico" aria-hidden="true"><use href="#df-icon-external"/></svg></a>
         </div>
         <div class="play-field">
           <div class="track" aria-hidden="true">
@@ -195,11 +237,41 @@
             </svg>
             <div class="mouse-model"><div></div><div></div><div></div><div></div><div></div></div>
           </div>
-          <button class="replay" data-tip="在这里播放一次当前的指针效果"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#play"/></svg>试一下</button>
-          <div class="ime-demo">
-            <div class="ime-heading"><h3>输入法指示器</h3><a href="assets/screenshots/ime.jpg" data-preview data-alt="中英文指示灯与文本光标定位设置" data-tip="放大输入法指示器设置">查看设置<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#external"/></svg></a></div>
-            <div class="typing"><span>DeskFacet</span><span id="ime-text">，屏间</span><i></i><button id="ime-switch" role="switch" aria-checked="true" data-tip="切换中英文指示灯示例" aria-label="切换中英文指示灯示例">中</button></div>
-            <p>点击右侧切换中英文，观察光标下的指示灯。</p>
+          <button class="replay" data-tip="在这里播放一次当前的指针效果"><svg class="ico" aria-hidden="true"><use href="#df-icon-play"/></svg>试一下</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="ime" aria-labelledby="ime-title">
+      <div class="shell ime-layout">
+        <div class="ime-intro lift">
+          <p class="eyebrow">输入法指示器</p>
+          <h2 id="ime-title">中英状态，<br><em>就在光标旁。</em></h2>
+          <p class="lead">黄点表示中文，蓝点表示英文。打开大写锁定，圆点变成三角形。指示灯默认跟随文本光标，无法定位时自动移到鼠标旁。</p>
+          <div class="ime-controls" role="group" aria-label="试用输入法指示器">
+            <button id="ime-switch" role="switch" aria-checked="true" aria-label="中文输入模式" data-tip="切换中文与英文示例">
+              <span>中</span><span>EN</span>
+            </button>
+            <button id="ime-caps" aria-pressed="false" data-tip="模拟大写锁定，切换圆点和三角形">
+              <svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 11 12 3l8 8h-4v5H8v-5zM8 20h8"/></svg>大写锁定
+            </button>
+            <button id="ime-anchor" aria-pressed="false" data-tip="切换指示灯位置，试试在照片上移动鼠标">
+              <svg class="ico" aria-hidden="true"><use href="#df-icon-pointer"/></svg>跟随鼠标
+            </button>
+          </div>
+          <p class="ime-status" role="status">中文 · 圆点 · 文本光标下方</p>
+          <a class="more" href="../assets/screenshots/ime.jpg" data-preview data-alt="输入法指示器的位置、大小与颜色设置" data-tip="放大输入法指示器偏好设置">查看指示器设置<svg class="ico" aria-hidden="true"><use href="#df-icon-external"/></svg></a>
+        </div>
+        <div class="ime-stage" aria-hidden="true">
+          <div class="ime-note">
+            <div class="ime-photo"></div>
+            <div class="ime-caption">
+              <p>旅行手记 <span> / </span> 雪山晨曦</p>
+              <div class="ime-line"><span id="ime-text">早安，雪山</span><i class="ime-caret"></i></div>
+            </div>
+          </div>
+          <div class="ime-mouse">
+            <svg viewBox="0 0 44 46"><path d="M3 6.5C2 3 4 1 7 2.4L41 22.6c2.4 1.5 1.6 4.4-1 4.7l-14.4 1.3-9.1 11.8c-1.5 2-4.3 1.4-5-1Z" stroke="#fff" stroke-width="3" fill="#16233e" stroke-linejoin="round"/></svg>
           </div>
         </div>
       </div>
@@ -209,7 +281,7 @@
       <div class="lift keys-heading">
         <p class="eyebrow">常用快捷键</p><h2 id="shortcuts-title">常用操作，<br>一按就到。</h2>
         <p class="lead">点按键帽查看用法。F1 和 F3 是默认全局快捷键，其余按键只在截图选区内生效。</p>
-        <a class="more" data-preview href="assets/screenshots/settings.jpg" data-alt="DeskFacet 通用偏好设置" data-tip="放大通用偏好设置">查看偏好设置<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#external"/></svg></a>
+        <a class="more" data-preview href="../assets/screenshots/settings.jpg" data-alt="DeskFacet 通用偏好设置" data-tip="放大通用偏好设置">查看偏好设置<svg class="ico" aria-hidden="true"><use href="#df-icon-external"/></svg></a>
       </div>
       <div class="keyboard-block">
         <div class="keyboard" role="group" aria-label="点击虚拟按键了解功能">
@@ -229,47 +301,47 @@
     <section id="faq" class="shell" aria-labelledby="faq-title">
       <h2 id="faq-title" class="lift">常见问题</h2>
       <div class="questions">
-        <details><summary data-tip="展开解答">支持哪些设备？<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#plus"/></svg></summary><p>支持 Apple Silicon 的 Mac（macOS 15 及以上）以及 AMD64 架构的 Windows 10 2004 及以上版本和 Windows 11。Intel Mac、Windows ARM 和 Linux 暂不支持。</p></details>
-        <details><summary data-tip="展开解答">截图和识别的内容会上传吗？<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#plus"/></svg></summary><p>截图、标注、录制和 OCR 都在本机运行。屏间用 Rust 和 GPUI Kit 原生构建，不嵌入 WebView。检查更新时会访问 GitHub 获取发行信息。</p></details>
-        <details><summary data-tip="展开解答">如何使用快捷剪贴板？<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#plus"/></svg></summary><p>在「偏好设置 → 快捷剪贴板」中开启后，按 Ctrl + 反引号（&#96;）打开列表。点击眼睛按钮，再按 ↑ / ↓ 就能连续预览。历史保存在本机未加密的 SQLite 数据库中，复制敏感内容前建议暂停记录。</p></details>
-        <details><summary data-tip="展开解答">为什么 Mac 上按 F1 没有反应？<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#plus"/></svg></summary><p>macOS 可能把功能键用于亮度或调度中心。试试 Fn / Globe + F1，也可以在「偏好设置 → 快捷键」里换成其他组合键。首次截图需要在系统隐私设置中允许屏幕录制。</p></details>
-        <details><summary data-tip="展开解答">网页上的特效能关掉吗？<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#plus"/></svg></summary><p>可以在特效体验区分别关闭拖尾和点击涟漪，也可以使用页脚的减少动效按钮。网页体验不会改变电脑上的设置。桌面应用里的特效可以在偏好设置中单独调整。</p></details>
+        <details><summary data-tip="展开解答">支持哪些设备？<svg class="ico" aria-hidden="true"><use href="#df-icon-plus"/></svg></summary><p>支持 Apple Silicon 的 Mac（macOS 15 及以上）以及 AMD64 架构的 Windows 10 2004 及以上版本和 Windows 11。Intel Mac、Windows ARM 和 Linux 暂不支持。</p></details>
+        <details><summary data-tip="展开解答">截图和识别的内容会上传吗？<svg class="ico" aria-hidden="true"><use href="#df-icon-plus"/></svg></summary><p>截图、标注、录制和 OCR 都在本机运行。屏间用 Rust 和 GPUI Kit 原生构建，不嵌入 WebView。检查更新时会访问 GitHub 获取发行信息。</p></details>
+        <details><summary data-tip="展开解答">如何使用快捷剪贴板？<svg class="ico" aria-hidden="true"><use href="#df-icon-plus"/></svg></summary><p>在「偏好设置 → 快捷剪贴板」中开启后，按 Ctrl + 反引号（&#96;）打开列表。点击眼睛按钮，再按 ↑ / ↓ 就能连续预览。历史保存在本机未加密的 SQLite 数据库中，复制敏感内容前建议暂停记录。</p></details>
+        <details><summary data-tip="展开解答">为什么 Mac 上按 F1 没有反应？<svg class="ico" aria-hidden="true"><use href="#df-icon-plus"/></svg></summary><p>macOS 可能把功能键用于亮度或调度中心。试试 Fn / Globe + F1，也可以在「偏好设置 → 快捷键」里换成其他组合键。首次截图需要在系统隐私设置中允许屏幕录制。</p></details>
+        <details><summary data-tip="展开解答">网页上的特效能关掉吗？<svg class="ico" aria-hidden="true"><use href="#df-icon-plus"/></svg></summary><p>可以在特效体验区分别关闭拖尾和点击涟漪，也可以使用页脚的减少动效按钮。网页体验不会改变电脑上的设置。桌面应用里的特效可以在偏好设置中单独调整。</p></details>
       </div>
     </section>
 
     <section class="download" id="download" aria-labelledby="download-title">
       <div class="shell lift">
-        <img src="assets/icons/app.svg" width="78" height="78" alt="" loading="lazy">
+        <img src="../assets/icons/app.svg" width="78" height="78" alt="" loading="lazy">
         <h2 id="download-title">让屏间常驻你的桌面。</h2>
         <p class="lead">Rust 原生构建，无 WebView。免费开源，无需注册。</p>
         <div class="os-options">
-          <div><a class="cta primary" data-platform="macos" data-tip="下载 Apple Silicon 版 DMG" href="https://github.com/junyi-deep/DeskFacet/releases/latest"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#apple"/></svg>下载 macOS 版</a><small>macOS 15+ · Apple Silicon</small></div>
-          <div><a class="cta" data-platform="windows" data-tip="下载适用于 Windows 的 ZIP" href="https://github.com/junyi-deep/DeskFacet/releases/latest"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#windows"/></svg>下载 Windows 版</a><small>Windows 10 / 11 · AMD64</small></div>
+          <div><a class="cta primary" data-platform="macos" data-tip="下载 Apple Silicon 版 DMG" href="https://github.com/junyi-deep/DeskFacet/releases/latest"><svg class="ico" aria-hidden="true"><use href="#df-icon-apple"/></svg>下载 macOS 版</a><small>macOS 15+ · Apple Silicon</small></div>
+          <div><a class="cta" data-platform="windows" data-tip="下载适用于 Windows 的 ZIP" href="https://github.com/junyi-deep/DeskFacet/releases/latest"><svg class="ico" aria-hidden="true"><use href="#df-icon-windows"/></svg>下载 Windows 版</a><small>Windows 10 / 11 · AMD64</small></div>
         </div>
         <p class="sign-note">标有 _unsigned 的 Mac 安装包未经 Apple 公证。</p>
-        <a class="more" href="https://github.com/junyi-deep/DeskFacet/releases" data-tip="在 GitHub 查看全部发行版本">查看发行记录<svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#external"/></svg></a>
+        <a class="more" href="https://github.com/junyi-deep/DeskFacet/releases" data-tip="在 GitHub 查看全部发行版本">查看发行记录<svg class="ico" aria-hidden="true"><use href="#df-icon-external"/></svg></a>
       </div>
     </section>
   </main>
 
   <footer class="shell">
-    <a class="brand" href="#top" data-tip="回到顶部"><img src="assets/icons/app.svg" width="30" height="30" alt="">DeskFacet<span>屏间</span></a>
-    <div><button type="button" id="motion" aria-pressed="false" data-tip="调整网页动画和滚动效果"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#motion"/></svg><span>减少动效</span></button><a href="https://github.com/junyi-deep/DeskFacet">GitHub</a><a href="https://github.com/junyi-deep/DeskFacet/issues">反馈问题</a><a href="https://github.com/junyi-deep/DeskFacet/blob/main/LICENSE">Apache 2.0</a></div>
+    <a class="brand" href="#top" data-tip="回到顶部"><img src="../assets/icons/app.svg" width="30" height="30" alt="">DeskFacet<span>屏间</span></a>
+    <div><button type="button" id="motion" aria-pressed="false" data-tip="调整网页动画和滚动效果"><svg class="ico" aria-hidden="true"><use href="#df-icon-motion"/></svg><span>减少动效</span></button><a href="https://github.com/junyi-deep/DeskFacet">GitHub</a><a href="https://github.com/junyi-deep/DeskFacet/issues">反馈问题</a><a href="https://github.com/junyi-deep/DeskFacet/blob/main/LICENSE">Apache 2.0</a></div>
   </footer>
   <dialog id="viewer" aria-label="应用截图">
     <div class="viewer-inner">
-      <div class="viewer-top"><h3></h3><button class="close" aria-label="关闭预览" data-tip="关闭预览 · Esc"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#close"/></svg></button></div>
+      <div class="viewer-top"><h3></h3><button class="close" aria-label="关闭预览" data-tip="关闭预览 · Esc"><svg class="ico" aria-hidden="true"><use href="#df-icon-close"/></svg></button></div>
       <div class="slide"></div>
       <div class="player">
-        <button id="play-toggle" data-tip="暂停演示" aria-label="暂停演示"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#pause"/></svg></button>
+        <button id="play-toggle" data-tip="暂停演示" aria-label="暂停演示"><svg class="ico" aria-hidden="true"><use href="#df-icon-pause"/></svg></button>
         <div class="chapters"></div>
-        <button id="next-slide" aria-label="下一个场景" data-tip="下一个场景 · →"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#next"/></svg></button>
+        <button id="next-slide" aria-label="下一个场景" data-tip="下一个场景 · →"><svg class="ico" aria-hidden="true"><use href="#df-icon-next"/></svg></button>
       </div>
     </div>
   </dialog>
   <aside id="floating-pin" aria-label="网页贴图" hidden>
-    <img alt="刚刚标注的风景贴图" draggable="false" tabindex="0" aria-label="拖动或按方向键移动贴图">
-    <button class="close" aria-label="关闭贴图" data-tip="关闭贴图"><svg class="ico" aria-hidden="true"><use href="media/glyphs.svg#close"/></svg></button>
+    <canvas role="img" tabindex="0" aria-label="刚刚标注的风景贴图，拖动或按方向键移动"></canvas>
+    <button class="close" aria-label="关闭贴图" data-tip="关闭贴图"><svg class="ico" aria-hidden="true"><use href="#df-icon-close"/></svg></button>
   </aside>
   <canvas id="effects-layer" aria-hidden="true"></canvas>
   <div id="toast" role="status" aria-live="polite"></div>

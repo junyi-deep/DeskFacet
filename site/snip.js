@@ -72,6 +72,7 @@
     if (shape) paint(shape);
     $(".size-label").textContent = width + " × " + height + " px";
     undo.setAttribute("aria-disabled", !drawings[index].length);
+    canvas.dispatchEvent(new Event("painted"));
   }
   function requestDraw() {
     if (!drawFrame) drawFrame = requestAnimationFrame(draw);
@@ -114,7 +115,7 @@
     guide = next;
     place();
   }
-  const resize = new ResizeObserver(layout);
+  const resize = new ResizeObserver(()=>requestAnimationFrame(layout));
   resize.observe(sample);
   resize.observe(scene);
   photo.addEventListener("load", layout);
@@ -152,8 +153,9 @@
     if (!guide || drag || !event.isPrimary || event.button || bar.contains(event.target)) return;
     frame.focus({preventScroll:true});
     frame.classList.add("touched");
-    frame.setPointerCapture(event.pointerId);
     const edge = event.target.dataset.edge;
+    if (event.pointerType==="touch" && tool==="move" && !edge && !event.target.closest(".size-label")) return;
+    frame.setPointerCapture(event.pointerId);
     drag = { id:event.pointerId,x:event.clientX,y:event.clientY,start:{...guide},edge };
     if (!edge && tool!=="move") {
       const point = inPhoto(event);
@@ -193,20 +195,16 @@
     pin.style.top = clamp(y, 6, innerHeight-pin.offsetHeight-6)+"px";
   }
   function openPin() {
-    const snapshot = canvas.toDataURL();
-    pinImage.src = snapshot;
-    // Carry the visitor's latest pin into the scroll-driven desktop.
-    const preview = $(".pinned-photo.front img");
-    preview.src = snapshot;
-    preview.hidden = false;
+    pinImage.width = canvas.width;
+    pinImage.height = canvas.height;
+    pinImage.getContext("2d").drawImage(canvas,0,0);
     const rect = canvas.getBoundingClientRect();
     pin.hidden = false;
     keepPin(Math.min(rect.left-80,innerWidth*.46), Math.min(rect.bottom-25,innerHeight*.58));
     pinImage.focus({ preventScroll:true });
     notify("已贴在网页上，拖动可移动");
   }
-  const pinImage = pin.querySelector("img");
-  pinImage.addEventListener("load", () => keepPin(pin.offsetLeft,pin.offsetTop));
+  const pinImage = pin.querySelector("canvas");
   window.addEventListener("resize", () => {
     if (!pin.hidden) keepPin(pin.offsetLeft,pin.offsetTop);
   });
@@ -221,7 +219,7 @@
   });
   function closePin() {
     pin.hidden = true;
-    pinImage.removeAttribute("src");
+    pinImage.width = pinImage.height = 0;
     bar.querySelector("[data-do=pin]").focus({preventScroll:true});
   }
   pin.querySelector("button").addEventListener("click",closePin);
@@ -243,11 +241,13 @@
     } else if (name==="pin") openPin();
     else if (name==="save") {
       const link = document.createElement("a");
-      link.href = canvas.toDataURL();
+      try { link.href = canvas.toDataURL(); }
+      catch { return notify("浏览器限制本地文件导出，请在官网中下载选区"); }
       link.download = "DeskFacet-"+scenes[index][0]+".png";
       link.click();
     } else if (name==="copy") {
       try {
+        if (!navigator.clipboard?.write || !window.ClipboardItem) return notify("请下载选区图片");
         const png = new Promise((resolve,reject)=>canvas.toBlob(blob=>blob ? resolve(blob) : reject()));
         await navigator.clipboard.write([new ClipboardItem({"image/png":png})]);
         notify("已复制选区图片");

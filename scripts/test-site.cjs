@@ -115,11 +115,39 @@ async function scrollStory(page) {
     });
     assert(visible, "visible sticky desktop at step " + index);
   }
+  const states = await page.evaluate(async () => {
+    const area = document.querySelector("#features");
+    const travel = area.offsetHeight - document.querySelector(".feature-shell").offsetHeight;
+    const cursor = document.querySelector(".code-scan");
+    const clip = document.querySelector(".panorama div");
+    const photo = document.querySelector(".recording");
+    const states = [];
+    for (const p of [1.65,2,2.7,3.2,3.5,4,3.5,3.2,2.7,2,1.65]) {
+      scrollTo({top:area.offsetTop+travel*p/4,behavior:"instant"});
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      states.push([
+        cursor.style.getPropertyValue("--scan"),
+        clip.style.transform,
+        photo.parentElement.style.visibility==="visible" ? photo.style.width : null,
+        document.querySelector(".rec-bar b").textContent,
+      ]);
+    }
+    return states;
+  });
+  assert.deepEqual(states.slice(0,5),states.slice(6).reverse(),"reverse scrolling retraces the same frames");
+  assert.notEqual(states[0][0],states[1][0],"OCR scan");
+  assert.notEqual(states[2][1],states[3][1],"long capture scroll");
+  assert(parseFloat(states[4][2])<parseFloat(states[5][2]),"recording expands from the last photo");
+  assert.equal(states[5][3],"5");
 }
 
 async function interactions(page) {
   const click = selector => page.locator(selector).click();
   const visible = selector => page.locator(selector).waitFor();
+  // Wait for the two entrance transforms before targeting a stationary pointer.
+  await page.evaluate(()=>Promise.all(
+    [...document.querySelectorAll("#selection, .tools, .actions")].flatMap(
+      el=>el.getAnimations().map(animation=>animation.finished))));
   await click("#choose-os");
   await visible("#os-list");
   await click("#choose-os");
@@ -136,12 +164,13 @@ async function interactions(page) {
   await page.mouse.up();
   await visible("[data-do=undo]:not([aria-disabled=true])");
   assert(before !== await stamp(), "rectangle must change the selected pixels");
+  await handoff(page);
   await click("[data-do=undo]");
   await visible("[data-do=undo][aria-disabled=true]");
   assert(before === await stamp(), "undo must restore the image");
   await click("[data-do=pin]");
-  await visible("#floating-pin img");
-  assert.equal(await page.getAttribute(".pinned-photo.front img", "src"), before);
+  await visible("#floating-pin canvas");
+  assert.equal(await page.locator("#floating-pin canvas").evaluate(c=>c.toDataURL()), before);
   await page.keyboard.press("ArrowLeft");
   const left = await page.locator("#floating-pin").evaluate(el => el.offsetLeft);
   await page.keyboard.press("ArrowRight");
@@ -152,6 +181,7 @@ async function interactions(page) {
   const width = await canvas.evaluate(c => c.width);
   await page.keyboard.press("Shift+ArrowLeft");
   await page.waitForFunction(w => document.querySelector("#selection canvas").width === w - 1, width);
+  await handoff(page);
   const scene = await page.textContent(".scene-label");
   await click("[data-scene='1']");
   await page.waitForFunction(old => document.querySelector(".scene-label").textContent !== old, scene);
@@ -170,6 +200,13 @@ async function interactions(page) {
   await visible("[data-color=rainbow][aria-pressed=true]");
   await click("#ime-switch");
   await visible("#ime-switch[aria-checked=false]");
+  await click("#ime-caps");
+  await click("#ime-anchor");
+  await visible("#ime.english.caps.pointer");
+  assert.equal(await page.textContent(".ime-status"), "英文 · 三角形 · 鼠标旁");
+  await click("#ime [data-preview]");
+  await visible("#viewer[open]");
+  await page.keyboard.press("Escape");
   await click(".keyboard button:nth-child(2)");
   await visible(".keyboard button:nth-child(2)[aria-pressed=true]");
   await click("#faq details:first-child summary");
@@ -178,8 +215,33 @@ async function interactions(page) {
   await visible("#motion[aria-pressed=true]");
   await visible(".motion-note");
   assert(await page.locator("#trail-toggle").isDisabled());
+  assert.equal(await page.textContent("#ime-text"), "HELLO, ALPS");
   await click("#motion");
   await visible("#motion[aria-pressed=false]");
+}
+
+// Forward and backward scrubbing must keep the original crop intact. Never
+// click the pin button to populate the animation in these checks.
+async function handoff(page) {
+  const move = ratio => page.evaluate(async t => {
+    const area = document.querySelector("#features");
+    scrollTo({top:area.offsetTop*t,behavior:"instant"});
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const el = document.querySelector(".pinned-photo.front");
+    const rect = el.getBoundingClientRect();
+    return [rect.x,rect.y,rect.width,rect.height,getComputedStyle(el).visibility];
+  },ratio);
+  const original = await page.locator("#selection canvas").evaluate(c=>c.toDataURL());
+  const middle = await move(.53);
+  assert.equal(middle[4],"visible");
+  assert.equal(await page.locator(".front canvas").evaluate(c=>c.toDataURL())===original,true,"same edited crop in flight");
+  const end = await move(1);
+  assert(end[2]>0 && end[2]<middle[2],"crop settles into a smaller pin");
+  const back = await move(.53);
+  for (let i=0;i<4;i++) assert(Math.abs(middle[i]-back[i])<2,"same geometry when reversing");
+  await move(0);
+  assert(await page.locator("#selection canvas").isVisible());
+  assert.equal(await page.locator("#selection canvas").evaluate(c=>c.toDataURL())===original,true,"return preserves pixels");
 }
 
 server.listen(0, "127.0.0.1", async () => {
