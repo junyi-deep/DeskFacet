@@ -1,5 +1,6 @@
 """Build the dependency-free GitHub Pages site with shared product assets."""
 from pathlib import Path
+import hashlib
 import os
 import re
 import shutil
@@ -12,11 +13,18 @@ if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository):
     raise ValueError("Invalid GitHub repository")
 owner, project = repository.split("/")
 homepage = f"https://{owner}.github.io/{project}/"
-for name in ("index.html", "style.css", "app.js"):
+entry = (root / "site" / "index.html").read_text(encoding="utf-8")
+entry = entry.replace("junyi-deep/DeskFacet", repository)
+entry = entry.replace("https://junyi-deep.github.io/DeskFacet/", homepage)
+for name in ("style.css", "app.js", "snip.js", "ribbon.js"):
     source = (root / "site" / name).read_text(encoding="utf-8")
     source = source.replace("junyi-deep/DeskFacet", repository)
-    source = source.replace("https://junyi-deep.github.io/DeskFacet/", homepage)
+    # Keep returning visitors on matching HTML, styles and scripts after deployment.
+    version = hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
+    entry = entry.replace(f'"{name}"', f'"{name}?v={version}"')
     (target / name).write_text(source, encoding="utf-8")
+(target / "index.html").write_text(entry, encoding="utf-8")
+shutil.copytree(root / "site" / "media", target / "media", dirs_exist_ok=True)
 for folder in ("icons", "screenshots"):
     shutil.copytree(root / "assets" / folder, target / "assets" / folder, dirs_exist_ok=True)
 (target / ".nojekyll").touch()
