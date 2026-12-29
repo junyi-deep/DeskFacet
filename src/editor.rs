@@ -24,6 +24,8 @@ use snip_core::{
 };
 use std::{path::Path, sync::Arc};
 
+mod inline_text;
+
 fn load_watermark_image(path: &Path) -> anyhow::Result<Arc<RgbaImage>> {
     let file = std::fs::File::open(path)?;
     anyhow::ensure!(
@@ -252,6 +254,7 @@ pub struct EditorView {
     desktop_origin: Point<Pixels>,
     focus: FocusHandle,
     text: Entity<TextareaState>,
+    text_preview: inline_text::Preview,
     message: String,
     toast_last: String,
     toast_visible: bool,
@@ -338,6 +341,8 @@ impl EditorView {
                 SliderEvent::Release(_) => v.rotating_watermark = false,
                 _ => {}
             });
+        cx.on_release(|editor: &mut Self, cx| editor.clear_text_preview(cx))
+            .detach();
         // IME marked text notifies the entity without emitting InputEvent::Change.
         // Resize the field for preedit as well as commits, but ignore caret blinks.
         let mut last_value = SharedString::default();
@@ -345,14 +350,12 @@ impl EditorView {
             if v.text_anchor.is_some() {
                 let value = field.read(cx).value();
                 if last_value != value {
-                    // The field grows to fit its content. A scroll position
-                    // from a longer preedit would hide the committed glyphs.
+                    // The scroll offset is applied during the next layout. Even
+                    // a zero current offset can have a pending caret reveal.
                     last_value = value;
-                    if field.read(cx).scroll_offset() != Point::default() {
-                        field.update(cx, |input, cx| {
-                            input.set_scroll_offset(Point::default(), cx)
-                        });
-                    }
+                    field.update(cx, |input, cx| {
+                        input.set_scroll_offset(Point::default(), cx)
+                    });
                     cx.notify();
                 }
             }
@@ -438,6 +441,7 @@ impl EditorView {
             _color_observer: color_observer,
             pending_annotations: vec![],
             texture_window: w.window_handle(),
+            text_preview: Default::default(),
             popup_open: false,
             width: style.width,
             arrow_style: style.arrow,
@@ -578,6 +582,7 @@ impl EditorView {
                 self.text_drag = None;
                 self.text_anchor = None;
                 self.text_index = None;
+                self.clear_text_preview(cx);
                 self.refresh(cx);
                 self.focus.focus(w, cx);
                 cx.notify();
@@ -869,6 +874,18 @@ impl EditorView {
         self.text_anchor = Some(existing.as_ref().map_or(p, |a| a.points[0]));
         self.text_index = index;
         self.text_tool = existing.as_ref().map_or(Tool::Text, |a| a.tool);
+        // Have the export font ready by the time the first candidate is
+        // confirmed. Never parse a system font on the UI thread.
+        if self.text_tool == Tool::Text
+            && self.doc.font.is_none()
+            && ANNOTATION_FONT.get().is_none()
+        {
+            cx.background_executor()
+                .spawn(async {
+                    let _ = annotation_font();
+                })
+                .detach();
+        }
         let value = existing.map_or_else(String::new, |a| {
             self.width = a.width;
             self.color = a.color;
@@ -1242,6 +1259,7 @@ impl EditorView {
         };
         self.text_drag = None;
         self.text_anchor = None;
+        self.clear_text_preview(cx);
         let index = self.text_index.take();
         self.commit_text_at(p, index, self.text_tool, text, cx);
     }
@@ -1715,9 +1733,10 @@ impl EditorView {
         matches!(self.host, EditorHost::Capture)
             .then(|| Bounds::new(self.desktop_origin + self.origin, self.view_size))
     }
-    fn cancel(&self, cx: &mut App) {
+    fn cancel(&mut self, cx: &mut App) {
         self.cancel.cancel();
         self.session_cancel.cancel();
+        self.clear_text_preview(cx);
         match self.host {
             EditorHost::Capture => app::close_overlays(cx),
             EditorHost::Pin(id) => app::send(cx, Event::ClosePinEditor(id)),
@@ -3665,6 +3684,8 @@ impl Render for EditorView {
                 // allowance belongs to the viewport, outside the selection box.
                 let viewport_width =
                     outline_width.max(self.shaped_text_width(value.as_str(), font_size) + px(12.));
+                let ink = self.text_tool.text_ink(self.color);
+                let preview = self.inline_preview(value, outline_width, cx);
                 div()
                     .id("image-text-input")
                     .absolute()
@@ -3708,11 +3729,16 @@ impl Render for EditorView {
                             .font_family(annotation_font_family())
                             .text_size(font_size)
                             .line_height(line_height)
-                            .text_color(rgba(u32::from_be_bytes(
-                                self.text_tool.text_ink(self.color),
-                            )))
+                            // Leave the IME client, selection and caret mounted.
+                            // Only replace the glyphs once we have their pixels.
+                            .text_color(if preview.is_some() {
+                                transparent_black()
+                            } else {
+                                rgba(u32::from_be_bytes(ink)).into()
+                            })
                             .child(gpui_kit::base::Textarea::new(&self.text)),
                     )
+                    .children(preview)
                     // Keep the glyphs available for normal text selection. Only
                     // the narrow strips around the frame start a position drag.
                     .children(
@@ -4019,19 +4045,11 @@ pub fn identity(image: &RgbaImage) -> ImageTransform {
         flip_y: false,
     }
 }
-pub fn render_document(
-    mut doc: Document,
-    transform: ImageTransform,
-) -> anyhow::Result<(Document, Arc<RgbaImage>)> {
-    static FONT: std::sync::OnceLock<Result<Arc<snip_core::fontdue::Font>, String>> =
-        std::sync::OnceLock::new();
-    if doc.font.is_none()
-        && doc
-            .objects
-            .iter()
-            .any(|a| a.tool.is_typographic() && a.watermark.image.is_none())
-    {
-        let font = FONT.get_or_init(|| {
+static ANNOTATION_FONT: std::sync::OnceLock<Result<Arc<snip_core::fontdue::Font>, String>> =
+    std::sync::OnceLock::new();
+fn annotation_font() -> anyhow::Result<Arc<snip_core::fontdue::Font>> {
+    ANNOTATION_FONT
+        .get_or_init(|| {
             snip_platform::annotation_font()
                 .map_err(|e| e.to_string())
                 .and_then(|bytes| {
@@ -4039,11 +4057,22 @@ pub fn render_document(
                         .map(Arc::new)
                         .map_err(|e| e.to_string())
                 })
-        });
-        doc.font = Some(
-            font.clone()
-                .map_err(|e| anyhow::anyhow!("标注字体不可用: {e}"))?,
-        );
+        })
+        .clone()
+        .map_err(|e| anyhow::anyhow!("标注字体不可用: {e}"))
+}
+
+pub fn render_document(
+    mut doc: Document,
+    transform: ImageTransform,
+) -> anyhow::Result<(Document, Arc<RgbaImage>)> {
+    if doc.font.is_none()
+        && doc
+            .objects
+            .iter()
+            .any(|a| a.tool.is_typographic() && a.watermark.image.is_none())
+    {
+        doc.font = Some(annotation_font()?);
     }
     let mut image = doc.flatten();
     if transform.flip_x {
@@ -6119,6 +6148,13 @@ mod tests {
             cx.run_until_parked();
             ui.update(|w, cx| {
                 let _ = w.draw(cx);
+            });
+            cx.run_until_parked();
+            ui.update(|w, cx| {
+                let _ = w.draw(cx);
+                if view.read(cx).text_preview.texture().is_some() {
+                    assert!(w.painted_underlines().iter().any(|line| line.color.a > 0.));
+                }
                 field.update(cx, |f, cx| {
                     let marked = f.marked_text_range(w, cx).unwrap();
                     f.replace_text_in_range(Some(marked), hanzi, w, cx);
@@ -6128,8 +6164,28 @@ mod tests {
             cx.run_until_parked();
             ui.update(|w, cx| {
                 let _ = w.draw(cx);
+            });
+            cx.run_until_parked();
+            ui.update(|w, cx| {
+                let _ = w.draw(cx);
                 let f = field.read(cx);
                 assert_eq!(f.value().as_str(), expected);
+                let v = view.read(cx);
+                assert!(v.doc.objects.is_empty());
+                let ink = v.text_preview.texture();
+                let supported = super::annotation_font()
+                    .is_ok_and(|font| expected.chars().all(|c| font.has_glyph(c)));
+                assert_eq!(ink.is_some(), supported);
+                if let Some(ink) = ink {
+                    assert!(
+                        ink.as_bytes(0)
+                            .unwrap()
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .any(|p| p[3] != 0)
+                    );
+                }
                 let geometry = f.prepaint_caret_geometry().unwrap();
                 assert!(geometry.scroll_offset().x >= px(-0.5));
                 assert!(
@@ -6141,7 +6197,74 @@ mod tests {
         cx.update(|cx| {
             let v = view.read(cx);
             assert_eq!(v.doc.objects[0].text, "窗口");
+            assert!(v.text_preview.texture().is_none());
             assert!(!v.keeps_toolbar_on_blur());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn inline_preview_coalesces_changes_and_drops_cancelled_work(cx: &mut TestAppContext) {
+        let rx = cx.update(crate::app::init_test_runtime);
+        let (h, view) = editor(cx);
+        window_focus_for_test(h, &view, cx);
+        let mut ui = gpui_kit::VisualTestContext::from_window(h, cx);
+        let field = ui.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.choose_tool(super::Tool::Text, w, cx);
+                v.begin_text(ImagePoint::new(150., 140.), None, w, cx);
+                v.text.clone()
+            })
+        });
+        ui.update(|w, cx| {
+            for value in ["窗kou", "窗口", "窗"] {
+                field.update(cx, |f, cx| f.set_value(value, w, cx));
+                view.update(cx, |_, cx| cx.notify());
+                let _ = w.draw(cx);
+            }
+        });
+        cx.run_until_parked();
+        ui.update(|w, cx| {
+            let _ = w.draw(cx);
+            let Some(font) = super::annotation_font()
+                .ok()
+                .filter(|font| font.has_glyph('窗'))
+            else {
+                // The Windows language pack may be absent on hosted runners.
+                assert!(view.read(cx).text_preview.texture().is_none());
+                assert_eq!(field.read(cx).value().as_str(), "窗");
+                return;
+            };
+            let ink = view.update(cx, |v, cx| {
+                let ink = v.text_preview.texture().unwrap().clone();
+                let mark =
+                    v.text_annotation(ImagePoint::new(100., 100.), super::Tool::Text, "窗".into());
+                let (_, pixels) =
+                    snip_core::annotation::text_preview(&font, &mark, 1240, 430).unwrap();
+                assert_eq!(ink.as_bytes(0), crate::app::texture(&pixels).as_bytes(0));
+                v.text_anchor = Some(ImagePoint::new(170., 150.));
+                cx.notify();
+                ink
+            });
+            let _ = w.draw(cx);
+            assert!(Arc::ptr_eq(
+                &ink,
+                view.read(cx).text_preview.texture().unwrap()
+            ));
+            field.update(cx, |f, cx| f.set_value("窗口", w, cx));
+            view.update(cx, |_, cx| cx.notify());
+            let _ = w.draw(cx);
+            assert!(view.read(cx).text_preview.texture().is_none());
+        });
+        cx.simulate_keystrokes(h, "escape");
+        cx.run_until_parked();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(crate::app::Event::ClosePinEditor(1))
+        ));
+        cx.update(|cx| {
+            let v = view.read(cx);
+            assert!(v.text_preview.texture().is_none() && v.session_cancel.cancelled());
+            assert!(v.doc.objects.is_empty());
         });
     }
 

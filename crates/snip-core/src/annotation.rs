@@ -1,4 +1,5 @@
 use crate::geometry::{Point, Rect};
+use fontdue::layout::{CoordinateSystem, GlyphPosition, Layout, LayoutSettings, TextStyle};
 use image::{RgbaImage, imageops};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -859,6 +860,65 @@ fn draw_watermark_tile(image: &mut RgbaImage, tile: RgbaImage, a: &Annotation, r
 
 /// Line spacing shared by the inline editor and the exported image.
 pub const TEXT_LINE_HEIGHT: f32 = 1.3;
+/// Larger edits stay in the native text field without queuing a raster job.
+pub const MAX_TEXT_PREVIEW_BYTES: usize = 16 * 1024;
+
+/// Rasterize only the visible glyphs of an in-progress text annotation.
+/// Returns the tile's top-left in source pixels and its straight-alpha RGBA
+/// pixels. The editor can fall back to its text field for unusually large input.
+pub fn text_preview(
+    font: &fontdue::Font,
+    a: &Annotation,
+    image_width: u32,
+    image_height: u32,
+) -> Option<(Point, RgbaImage)> {
+    const MAX_PIXELS: usize = 4 * 1024 * 1024; // 16 MiB RGBA
+    let p = a.points.first()?;
+    if a.tool != Tool::Text
+        || a.text.is_empty()
+        || a.text.len() > MAX_TEXT_PREVIEW_BYTES
+        || a.color[3] == 0
+        || !p.x.is_finite()
+        || !p.y.is_finite()
+        || !(0.0..=512.0).contains(&(a.width * 6. + 12.))
+    {
+        return None;
+    }
+    let (w, h) = (
+        i32::try_from(image_width).ok()?,
+        i32::try_from(image_height).ok()?,
+    );
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    let mut visible = Vec::new();
+    // Bound rasterization work separately: combining marks can overlap.
+    let mut work = 0usize;
+    layout_text(font, a, image_height, |line| {
+        for glyph in line {
+            let (x, y) = (glyph.x as i32, glyph.y as i32);
+            let end_x = x.saturating_add(glyph.width as i32).min(w);
+            let end_y = y.saturating_add(glyph.height as i32).min(h);
+            if end_x <= x.max(0) || end_y <= y.max(0) {
+                continue;
+            }
+            left = left.min(x.max(0));
+            top = top.min(y.max(0));
+            right = right.max(end_x);
+            bottom = bottom.max(end_y);
+            work += glyph.width * glyph.height;
+            visible.push(*glyph);
+        }
+    });
+    if visible.is_empty() || work > 2 * MAX_PIXELS {
+        return None;
+    }
+    let (width, height) = ((right - left) as u32, (bottom - top) as u32);
+    if width.max(height) > 8192 || width as usize * height as usize > MAX_PIXELS {
+        return None;
+    }
+    let mut tile = RgbaImage::new(width, height);
+    draw_glyphs(&mut tile, font, a, &visible, (left, top));
+    Some((Point::new(left as f32, top as f32), tile))
+}
 
 fn draw_text(image: &mut RgbaImage, font: &fontdue::Font, a: &Annotation) {
     if a.tool == Tool::Watermark
@@ -889,46 +949,63 @@ fn draw_text(image: &mut RgbaImage, font: &fontdue::Font, a: &Annotation) {
         draw_watermark_tile(image, tile, a, font_px);
         return;
     }
+    layout_text(font, a, image.height(), |line| {
+        draw_glyphs(image, font, a, line, (0, 0));
+    });
+}
+
+fn layout_text(
+    font: &fontdue::Font,
+    a: &Annotation,
+    image_height: u32,
+    mut visit: impl FnMut(&[GlyphPosition]),
+) {
+    let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
+    let mut layout_line = |text: &str, y| {
+        layout.reset(&LayoutSettings {
+            x: if a.tool == Tool::Number {
+                0.
+            } else {
+                a.points[0].x
+            },
+            y: if a.tool == Tool::Number { 0. } else { y },
+            ..Default::default()
+        });
+        layout.append(&[font], &TextStyle::new(text, a.width * 6. + 12., 0));
+        visit(layout.glyphs());
+    };
     if a.tool == Tool::Text {
         let height = (a.width * 6. + 12.) * TEXT_LINE_HEIGHT;
         for (row, line) in a.text.split('\n').enumerate() {
             let y = a.points[0].y + row as f32 * height;
-            if y >= image.height() as f32 {
+            if y >= image_height as f32 {
                 break;
             }
             if !line.is_empty() {
-                draw_text_line(image, font, a, line, y);
+                layout_line(line, y);
             }
         }
     } else {
-        draw_text_line(image, font, a, &a.text, a.points[0].y);
+        layout_line(&a.text, a.points[0].y);
     }
 }
 
-fn draw_text_line(image: &mut RgbaImage, font: &fontdue::Font, a: &Annotation, text: &str, y: f32) {
-    use fontdue::layout::{CoordinateSystem, Layout, LayoutSettings, TextStyle};
-    let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
-    layout.reset(&LayoutSettings {
-        x: if a.tool == Tool::Number {
-            0.
-        } else {
-            a.points[0].x
-        },
-        y: if a.tool == Tool::Number { 0. } else { y },
-        ..Default::default()
-    });
-    layout.append(&[font], &TextStyle::new(text, a.width * 6. + 12., 0));
+fn draw_glyphs(
+    image: &mut RgbaImage,
+    font: &fontdue::Font,
+    a: &Annotation,
+    glyphs: &[GlyphPosition],
+    origin: (i32, i32),
+) {
     let mut offset = Point::new(0., 0.);
-    if a.tool == Tool::Number && !layout.glyphs().is_empty() {
-        let minx = layout.glyphs().iter().map(|g| g.x).fold(f32::MAX, f32::min);
-        let miny = layout.glyphs().iter().map(|g| g.y).fold(f32::MAX, f32::min);
-        let maxx = layout
-            .glyphs()
+    if a.tool == Tool::Number && !glyphs.is_empty() {
+        let minx = glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
+        let miny = glyphs.iter().map(|g| g.y).fold(f32::MAX, f32::min);
+        let maxx = glyphs
             .iter()
             .map(|g| g.x + g.width as f32)
             .fold(f32::MIN, f32::max);
-        let maxy = layout
-            .glyphs()
+        let maxy = glyphs
             .iter()
             .map(|g| g.y + g.height as f32)
             .fold(f32::MIN, f32::max);
@@ -948,7 +1025,10 @@ fn draw_text_line(image: &mut RgbaImage, font: &fontdue::Font, a: &Annotation, t
     } else {
         a.ink()
     };
-    for glyph in layout.glyphs() {
+    for glyph in glyphs {
+        // Round in document space before subtracting the tile origin.
+        let left = (glyph.x + offset.x) as i32 - origin.0;
+        let top = (glyph.y + offset.y) as i32 - origin.1;
         let (metrics, bitmap) = font.rasterize_config(glyph.key);
         let bold = if a.tool == Tool::Watermark && a.watermark.bold {
             ((a.width * 6. + 12.) / 22.).round().clamp(1., 8.) as usize
@@ -957,8 +1037,8 @@ fn draw_text_line(image: &mut RgbaImage, font: &fontdue::Font, a: &Annotation, t
         };
         for y in 0..metrics.height {
             for x in 0..metrics.width + bold {
-                let px = (glyph.x + offset.x) as i32 + x as i32;
-                let py = (glyph.y + offset.y) as i32 + y as i32;
+                let px = left + x as i32;
+                let py = top + y as i32;
                 if px < 0 || py < 0 || px >= image.width() as i32 || py >= image.height() as i32 {
                     continue;
                 }
@@ -986,6 +1066,24 @@ fn draw_text_line(image: &mut RgbaImage, font: &fontdue::Font, a: &Annotation, t
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn text_test_font() -> Arc<fontdue::Font> {
+        static FONT: std::sync::OnceLock<Arc<fontdue::Font>> = std::sync::OnceLock::new();
+        FONT.get_or_init(|| {
+            let bytes = [
+                "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+                "C:/Windows/Fonts/msyh.ttc",
+                "/System/Library/Fonts/Supplemental/Arial.ttf",
+                "C:/Windows/Fonts/arial.ttf",
+            ]
+            .iter()
+            .find_map(|path| std::fs::read(path).ok())
+            .expect("system annotation font");
+            Arc::new(fontdue::Font::from_bytes(bytes, Default::default()).unwrap())
+        })
+        .clone()
+    }
+
     #[test]
     fn undo_redo_and_source_immutable() {
         let source = Arc::new(RgbaImage::from_pixel(40, 40, image::Rgba([255; 4])));
@@ -1008,20 +1106,8 @@ mod tests {
     }
     #[test]
     fn text_export_preserves_empty_lines_and_alignment() {
-        let bytes = [
-            "/System/Library/Fonts/Supplemental/Arial.ttf",
-            "C:/Windows/Fonts/arial.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        ]
-        .iter()
-        .find_map(|path| std::fs::read(path).ok());
-        let Some(bytes) = bytes else {
-            // Minimal headless distributions may lack system fonts.
-            return;
-        };
-        let font = fontdue::Font::from_bytes(bytes, Default::default()).unwrap();
         let mut doc = Document::new(Arc::new(RgbaImage::new(100, 117)));
-        doc.font = Some(Arc::new(font));
+        doc.font = Some(text_test_font());
         doc.add(Annotation {
             tool: Tool::Text,
             points: vec![Point::new(5., 0.), Point::new(95., 117.)],
@@ -1036,6 +1122,60 @@ mod tests {
         assert!(row(0).pixels().any(|p| p[3] != 0));
         assert!(row(39).pixels().all(|p| p[3] == 0));
         assert_eq!(row(0), row(78));
+    }
+
+    #[test]
+    fn text_preview_matches_export_during_composition_and_clipping() {
+        let font = text_test_font();
+        let mut doc = Document::new(Arc::new(RgbaImage::new(180, 114)));
+        doc.font = Some(font.clone());
+        for (x, y, text) in [
+            (18.75, 6.25, "chuang"),
+            (18.75, 6.25, "窗"),
+            (18.75, 6.25, "窗口"),
+            (-9.75, -8.25, "窗口\n\nText"),
+            (155.25, 92.5, "窗口"),
+        ] {
+            let a = Annotation {
+                tool: Tool::Text,
+                points: vec![Point::new(x, y)],
+                color: [235, 53, 91, 177],
+                width: 3.25,
+                text: text.into(),
+                arrow_style: Default::default(),
+                watermark: Default::default(),
+            };
+            let (origin, tile) = text_preview(&font, &a, 180, 114).unwrap();
+            assert!(tile.width() < 180 && tile.height() < 114);
+            assert!(tile.pixels().any(|p| p[0] == 235 && p[3] != 0));
+            let mut preview = RgbaImage::new(180, 114);
+            imageops::replace(&mut preview, &tile, origin.x as i64, origin.y as i64);
+            doc.objects = vec![a];
+            assert_eq!(preview, doc.flatten(), "{text} at ({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn text_preview_skips_invisible_or_oversized_layers() {
+        let font = text_test_font();
+        let mut a = Annotation {
+            tool: Tool::Text,
+            points: vec![Point::new(5., 5.)],
+            color: [255; 4],
+            width: 3.,
+            text: "   \n".into(),
+            arrow_style: Default::default(),
+            watermark: Default::default(),
+        };
+        assert!(text_preview(&font, &a, 80, 80).is_none());
+        a.text = "Hi".into();
+        assert!(text_preview(&font, &a, 4, 4).is_none());
+        a.text = "W".repeat(16 * 1024 + 1);
+        assert!(text_preview(&font, &a, 80, 80).is_none());
+        a.text = "W".repeat(512);
+        assert!(text_preview(&font, &a, 20000, 80).is_none());
+        a.text = format!("{}{}W", "W".repeat(100), "\n".repeat(60));
+        assert!(text_preview(&font, &a, 4000, 4000).is_none());
     }
 
     #[test]
