@@ -7,6 +7,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod instance;
+const CONFIG_DIRECTORY: &str = "DeskFacet";
+const LEGACY_DIRECTORY: &str = "Simple Snip";
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColorScheme {
@@ -279,8 +283,8 @@ impl Config {
     }
 
     fn path_in(root: &Path) -> PathBuf {
-        let current = root.join("DeskFacet");
-        let legacy = root.join("Simple Snip");
+        let current = root.join(CONFIG_DIRECTORY);
+        let legacy = root.join(LEGACY_DIRECTORY);
         // Move preferences, history and the instance lock together. Keep using
         // the original directory if it cannot be moved (e.g. an open file).
         if !current.exists()

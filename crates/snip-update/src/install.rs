@@ -133,7 +133,14 @@ pub fn prepare_install(package: &Path) -> Result<InstallPlan> {
 
 fn prepare_install_at(package: &Path, target: PathBuf, result: PathBuf) -> Result<InstallPlan> {
     let parent = target.parent().context("安装目录无效")?;
-    let staging = tempfile::Builder::new()
+    let mut builder = tempfile::Builder::new();
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // /Applications can be shared. Keep both versions private during the swap.
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let staging = builder
         .prefix(".deskfacet-update-")
         .tempdir_in(parent)
         .context("安装目录不可写，请将应用放到可写目录后升级")?;
@@ -238,14 +245,10 @@ fn valid_pe(bytes: &[u8]) -> bool {
 
 pub fn launch_install(plan: InstallPlan) -> Result<()> {
     let ready = plan.root.join("ready");
-    let backup = plan.root.join(if cfg!(target_os = "windows") {
-        "previous.exe"
-    } else {
-        "Previous.app"
-    });
     let log = std::fs::File::create(plan.root.join("install.log"))?;
     #[cfg(target_os = "windows")]
     let mut helper = {
+        let backup = plan.root.join("previous.exe");
         let script = format!(
             r#"& {{ param($ParentId,$Target,$Payload,$Backup,$Ready,$ResultFile)
 $ErrorActionPreference='Stop'
@@ -284,13 +287,17 @@ try {{
             .stderr(log)
             .spawn()?
     };
+    // Validation needs the original .app layout. Once verified, don't leave
+    // an independently discoverable application behind if the helper stops.
+    #[cfg(target_os = "macos")]
+    std::fs::rename(&plan.payload, plan.root.join("incoming"))
+        .context("无法暂存已校验的 macOS 更新")?;
     #[cfg(target_os = "macos")]
     let mut helper = command("/bin/sh")
         .args(["-c", MACOS_INSTALLER, "deskfacet-updater"])
         .arg(std::process::id().to_string())
         .arg(&plan.target)
-        .arg(&plan.payload)
-        .arg(&backup)
+        .arg(&plan.root)
         .arg(&ready)
         .arg(&plan.result)
         .arg(if plan.identity_changed { "yes" } else { "no" })
@@ -413,9 +420,9 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_install_resets_only_after_replacement_and_reports_failure_without_rollback() {
+    fn macos_install_preserves_bundle_identity_and_rolls_back_only_install_failures() {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
         for (reset, trusted, screen_exit, ax_exit, has_payload, expected, launch_args) in [
             ("no", "yes", "0", "0", true, "ok", ""),
@@ -456,16 +463,23 @@ mod tests {
                 "--screen-capture-reset=done --accessibility-reset=failed",
             ),
             ("yes", "yes", "0", "0", false, "failed", ""),
+            ("no", "no", "0", "0", true, "failed", ""),
         ] {
             let temp = tempfile::tempdir().unwrap();
             let path = |name| temp.path().join(name);
-            let target = path("Installed App");
-            let payload = path("Incoming App");
+            let target = path("Installed 'App' $x.app");
+            let stage = path(".deskfacet-update-test space");
+            let payload = stage.join("incoming");
+            let executable = "Contents/MacOS/DeskFacet";
             let result = path("result");
             let log = path("commands");
-            std::fs::write(&target, "old").unwrap();
+            std::fs::create_dir_all(target.join("Contents/MacOS")).unwrap();
+            std::fs::create_dir_all(&payload).unwrap();
+            std::fs::write(target.join(executable), "old").unwrap();
+            let inode = target.metadata().unwrap().ino();
             if has_payload {
-                std::fs::write(&payload, "new").unwrap();
+                std::fs::create_dir_all(payload.join("Contents/MacOS")).unwrap();
+                std::fs::write(payload.join(executable), "new").unwrap();
             }
             let tool = |name, script| {
                 let file = path(name);
@@ -476,7 +490,7 @@ mod tests {
             let tccutil = tool(
                 "fake-tccutil",
                 r#"#!/bin/sh
-[ "$(cat "$TEST_TARGET")" = new ] || exit 2
+[ "$(cat "$TEST_TARGET/Contents/MacOS/DeskFacet")" = new ] || exit 2
 [ "$1" = reset ] && [ "$3" = dev.deskfacet.desktop ] && [ "$#" = 3 ] || exit 3
 printf '%s\n' "$2" >> "$TEST_LOG"
 case "$2" in
@@ -490,15 +504,20 @@ esac
                 "fake-open",
                 r#"#!/bin/sh
 [ "$1" = "$TEST_TARGET" ] || exit 2
-version=$(cat "$1")
+version=$(cat "$1/Contents/MacOS/DeskFacet")
 shift
 if [ "$#" -gt 0 ]; then
     [ "$1" = --args ] || exit 3
     shift
 fi
 printf 'open %s %s\n' "$version" "$*" >> "$TEST_LOG"
+if [ "$version" = new ]; then
+    [ "$(cat ./previous-contents/MacOS/DeskFacet)" = old ] || exit 4
+    [ "$TEST_FAIL_OPEN" = no ] || exit 5
+fi
 "#,
             );
+            let fail_open = has_payload && expected == "failed";
             let mut stopped = command("/usr/bin/true").spawn().unwrap();
             let previous_pid = stopped.id();
             assert!(stopped.wait().unwrap().success());
@@ -506,15 +525,15 @@ printf 'open %s %s\n' "$version" "$*" >> "$TEST_LOG"
                 .args(["-c", MACOS_INSTALLER, "updater"])
                 .arg(previous_pid.to_string())
                 .arg(&target)
-                .arg(&payload)
-                .arg(path("Backup"))
-                .arg(path("ready"))
+                .arg(&stage)
+                .arg(stage.join("ready"))
                 .arg(&result)
                 .arg(reset)
                 .arg(tccutil)
                 .arg(open)
                 .arg(trusted)
                 .env("TEST_TARGET", &target)
+                .env("TEST_FAIL_OPEN", if fail_open { "yes" } else { "no" })
                 .env("TEST_LOG", &log)
                 .env("TEST_SCREEN_EXIT", screen_exit)
                 .env("TEST_AX_EXIT", ax_exit)
@@ -531,10 +550,64 @@ printf 'open %s %s\n' "$version" "$*" >> "$TEST_LOG"
             } else {
                 ""
             };
-            let version = if has_payload { "new" } else { "old" };
+            let version = if expected == "failed" { "old" } else { "new" };
+            assert_eq!(target.metadata().unwrap().ino(), inode);
+            assert_eq!(
+                std::fs::read_to_string(target.join(executable)).unwrap(),
+                version
+            );
+            assert!(!stage.join("previous-contents").exists());
+            assert!(std::fs::read_dir(&stage).unwrap().all(|item| {
+                item.unwrap()
+                    .path()
+                    .extension()
+                    .is_none_or(|ext| ext != "app")
+            }));
+            let rejected = if fail_open { "open new \n" } else { "" };
             assert_eq!(
                 std::fs::read_to_string(log).unwrap(),
-                format!("{expected_reset}open {version} {launch_args}\n"),
+                format!("{expected_reset}{rejected}open {version} {launch_args}\n"),
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_install_rejects_unsafe_backup_paths_before_quitting() {
+        use super::*;
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("Installed.app");
+        let protected = temp.path().join("unrelated");
+        std::fs::create_dir_all(target.join("Contents")).unwrap();
+        std::fs::create_dir(&protected).unwrap();
+        std::fs::write(protected.join("marker"), "untouched").unwrap();
+        for name in ["other", ".deskfacet-update-link", ".deskfacet-update-stale"] {
+            let stage = temp.path().join(name);
+            std::fs::create_dir_all(stage.join("incoming/Contents")).unwrap();
+            if name.ends_with("-link") {
+                symlink(&protected, stage.join("previous-contents")).unwrap();
+            } else if name.ends_with("-stale") {
+                std::fs::create_dir(stage.join("previous-contents")).unwrap();
+            }
+            let ready = stage.join("ready");
+            let status = command("/bin/sh")
+                .args(["-c", MACOS_INSTALLER, "updater", "2147483647"])
+                .arg(&target)
+                .arg(&stage)
+                .arg(&ready)
+                .arg(stage.join("result"))
+                .args(["no", "/usr/bin/false", "/usr/bin/false", "no"])
+                .status()
+                .unwrap();
+            assert!(!status.success());
+            assert!(!ready.exists());
+            assert!(target.join("Contents").is_dir());
+            assert!(stage.join("incoming/Contents").is_dir());
+            assert_eq!(
+                std::fs::read_to_string(protected.join("marker")).unwrap(),
+                "untouched"
             );
         }
     }

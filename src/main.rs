@@ -47,6 +47,40 @@ fn main() {
                 .unwrap_or_else(|_| "DeskFacet=info,snip_platform=info".into()),
         )
         .init();
+    let smoke_test = std::env::args().any(|arg| arg == "--smoke-test");
+    let perf_test = std::env::args().any(|arg| arg == "--perf-test");
+    let docs_test = is_docs_demo();
+    #[cfg(target_os = "macos")]
+    if std::env::current_exe().is_ok_and(|path| snip_platform::is_update_backup(&path)) {
+        tracing::warn!("拒绝从升级备份启动，请打开应用程序中的 DeskFacet。");
+        return;
+    }
+    use snip_core::config::instance::{self, StartError};
+    let _instance = match instance::acquire(if docs_test {
+        "docs.lock"
+    } else if perf_test {
+        "perf.lock"
+    } else if smoke_test {
+        "smoke.lock"
+    } else {
+        "lock"
+    }) {
+        Ok(guard) => guard,
+        Err(StartError::AlreadyRunning) => {
+            tracing::info!("DeskFacet 已在运行，请从系统托盘打开。");
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        Err(StartError::LegacyRunning) => {
+            tracing::warn!("旧版仍在运行，可能占用截图快捷键");
+            snip_platform::warn_legacy_instance();
+            return;
+        }
+        Err(StartError::Io(e)) => {
+            tracing::error!("无法创建应用锁: {e}");
+            return;
+        }
+    };
     let config_path = snip_core::config::Config::path();
     let panic_path = config_path.with_file_name("panic.log");
     let previous_hook = std::panic::take_hook();
@@ -64,39 +98,6 @@ fn main() {
         }
         previous_hook(info);
     }));
-    let smoke_test = std::env::args().any(|arg| arg == "--smoke-test");
-    let perf_test = std::env::args().any(|arg| arg == "--perf-test");
-    let docs_test = is_docs_demo();
-    if let Some(dir) = config_path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let instance = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(config_path.with_extension(if docs_test {
-            "docs.lock"
-        } else if perf_test {
-            "perf.lock"
-        } else if smoke_test {
-            "smoke.lock"
-        } else {
-            "lock"
-        }));
-    let _instance = match instance {
-        Ok(file) => {
-            if file.try_lock().is_err() {
-                tracing::error!("DeskFacet 已在运行，请从系统托盘打开。");
-                return;
-            }
-            file
-        }
-        Err(e) => {
-            tracing::error!("无法创建应用锁: {e}");
-            return;
-        }
-    };
     let application = gpui_kit::application()
         .with_assets(ui::Assets)
         .with_quit_mode(gpui_kit::QuitMode::Explicit);
